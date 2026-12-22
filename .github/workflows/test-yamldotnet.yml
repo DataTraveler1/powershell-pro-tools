@@ -1,0 +1,97 @@
+name: Test YamlDotNet removal
+on:
+  push:
+    branches: [test/yamldotnet-removal]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+
+jobs:
+  cmdlets:
+    name: Locked restore and standalone cmdlets
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore the locked cmdlets graph
+        working-directory: PowerShellToolsPro.Cmdlets
+        run: |
+          dotnet --version
+          dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+      - name: Publish locally on the runner without the help generator
+        working-directory: PowerShellToolsPro.Cmdlets
+        run: dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP\cmdlets"
+      - name: Check dependencies, module import, help and bundling
+        run: .\.github\tests\Test-Cmdlets.ps1 -ModuleRoot "$env:RUNNER_TEMP\cmdlets"
+
+  package:
+    name: Windows solution and packaged module
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f # v2
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+      - name: Restore solution
+        run: |
+          dotnet restore PowerShellTools.sln
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          nuget restore PowerShellTools.sln -NonInteractive -Verbosity quiet
+      - name: Check all seven affected dependency graphs
+        run: |
+          $projects = 'PowerShellProTools.Host.Tests','PowerShellProTools.Host','PowerShellTools.2022',
+            'PowerShellTools.Test','PowerShellTools','PowerShellToolsPro.Cmdlets','PowerShellToolsPro.MsBuild'
+          foreach ($project in $projects) {
+            $lock = Join-Path $project packages.lock.json
+            if (Select-String -LiteralPath $lock -Pattern 'YamlDotNet' -Quiet) { throw "Still present in $lock" }
+            $assets = Join-Path $project obj\project.assets.json
+            if (Test-Path -LiteralPath $assets) {
+              if (Select-String -LiteralPath $assets -Pattern 'YamlDotNet' -Quiet) { throw "Still present in $assets" }
+              Write-Host "Clean restored graph for $project"
+            } else {
+              Write-Host "Clean lockfile for $project (no SDK assets file)"
+            }
+          }
+          git diff --stat -- '*/packages.lock.json'
+      - name: Prepare Visual Studio image manifests
+        run: |
+          $xml = [xml](Get-Content .\Build\Common.Build.settings)
+          $version = $xml.Project.PropertyGroup[1].appveyor_build_version
+          .\PowerShellTools\prebuild.ps1 -Version $version
+          .\PowerShellTools.2022\prebuild.ps1 -Version $version
+      - name: Build Ironman host
+        working-directory: IronmanPowerShellHost
+        run: dotnet publish -f net472 -c Release .\IronmanPowerShellHost.csproj
+      - name: Build Visual Studio extensions
+        run: |
+          $devenv = .\Build\vswhere.exe -latest -property productPath | Split-Path
+          msbuild PowerShellTools.sln -p:Configuration=Release -p:Platform="Any CPU" -p:DevEnvDir="$devenv" -verbosity:minimal
+      - name: Build Windows Forms designer
+        run: |
+          $version = (Get-Content .\WinFormDesigner\version.txt -Raw).Trim()
+          msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$version -verbosity:minimal
+      - name: Build the unsigned module and generate help
+        run: .\PowerShellToolsPro.Cmdlets\build.ps1
+      - name: Check the final module in a fresh process
+        run: |
+          $out = '.\PowerShellToolsPro.Cmdlets\out'
+          if (!(Test-Path "$out\FormDesigner\WinFormDesigner.exe")) { throw 'Missing WinFormDesigner' }
+          .\.github\tests\Test-Cmdlets.ps1 -ModuleRoot $out

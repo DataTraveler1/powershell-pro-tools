@@ -71,6 +71,8 @@ jobs:
             }
           }
           git diff --stat -- '*/packages.lock.json'
+      - name: Compare restored lockfiles with unmodified upstream
+        run: .\.github\tests\Compare-Restore.ps1
       - name: Prepare Visual Studio image manifests
         run: |
           $xml = [xml](Get-Content .\Build\Common.Build.settings)

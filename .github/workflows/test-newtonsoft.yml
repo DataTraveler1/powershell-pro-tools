@@ -59,8 +59,6 @@ jobs:
           dotnet restore PowerShellTools.sln --force-evaluate
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           nuget restore PowerShellTools.sln -NonInteractive -Verbosity quiet
-      - name: Check project references, binding redirects and all nine restored graphs
-        run: .\.github\tests\Test-JsonGraph.ps1
       - name: Prepare Visual Studio image manifests
         run: |
           $xml = [xml](Get-Content .\Build\Common.Build.settings)
@@ -84,6 +82,9 @@ jobs:
         run: .\.github\tests\Test-JsonOutputs.ps1
       - name: Check import, help and Merge-Script
         run: .\.github\tests\Test-Module.ps1 -ModuleRoot .\PowerShellToolsPro.Cmdlets\out
+      - name: Compare every resolved Json.NET version, binding redirect and lockfile hash
+        if: always()
+        run: .\.github\tests\Test-JsonGraph.ps1
 
   vscode:
     name: Build and inspect the VS Code extension

@@ -41,7 +41,9 @@ Write-Host "Inspecting $target"
 $outDir = Split-Path $target
 Get-ChildItem $outDir -File | Select-Object Name, Length | Format-Table -AutoSize
 if (!(Test-Path "$outDir/Common.dll")) { throw 'Missing Common project output' }
-if (!$expected -and (Test-Path "$outDir/log4net.dll")) { throw 'Logging DLL unexpectedly copied' }
+foreach ($filename in 'log4net.dll','log4net.pdb') {
+    if ((Test-Path "$outDir/$filename") -ne $expected) { throw "Unexpected copy state of $filename" }
+}
 $assy = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($target))
 $refs = @($assy.GetReferencedAssemblies().FullName)
 if ($refs -match '^log4net,') { throw "Assembly references log4net" }
@@ -55,10 +57,37 @@ $metadata = @(
         $stream = $assy.GetManifestResourceStream($name)
         try { "Resource $name $((Get-FileHash -InputStream $stream).Hash)" } finally { $stream.Dispose() }
     }
-    foreach ($file in Get-ChildItem $outDir -File | Where-Object Name -ne 'log4net.dll') { "File $($file.Name)" }
+    foreach ($file in Get-ChildItem $outDir -File | Where-Object Name -NotIn 'log4net.dll','log4net.pdb') { "File $($file.Name)" }
 )
 $metadata | Where-Object { $_ -notlike 'File *' } | ForEach-Object { Write-Host $_ }
 $metadata | Add-Content $results
+$resourceType = $assy.GetType('PowerShellTools.Common.Resources', $true)
+[xml]$resx = Get-Content -Raw PowershellTools.Common/Resources.resx
+$count = 0
+foreach ($node in $resx.root.data) {
+    $value = $resourceType.GetProperty($node.name, [Reflection.BindingFlags]'Static, NonPublic').GetValue($null)
+    if (!$value -or $value -cne $node.value) { throw "Resource accessor mismatch for $($node.name)" }
+    $count++
+}
+if ($count -ne 2) { throw 'Expected two resource accessors' }
+Write-Host "Matched $count resource accessors to the RESX."
+foreach ($lib in 'Serilog.dll','Serilog.Sinks.File.dll','Common.dll') {
+    [void][Reflection.Assembly]::LoadFrom((Join-Path $outDir $lib))
+}
+$marker = "logging-fixture-$Label-$([guid]::NewGuid())"
+$logger = [PowerShellTools.Common.Logging.LogManager]::GetLogger('test')
+$logger.Info($marker)
+[Serilog.Log]::CloseAndFlush()
+$logs = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'PowerShell Tools for Visual Studio') -Filter 'log-*.txt'
+if (!($logs | Select-String -SimpleMatch $marker -Quiet)) { throw 'Actual LogManager write missing' }
+Write-Host 'Verified LogManager.Info using Serilog.'
+foreach ($proj in 'FormDesigner','PowerShellTools.Templates.FormProject','PowerShellToolsPro.Templates.FormItem','PowerShellToolsPro.Templates.WpfItem') {
+    nuget restore "$proj/packages.config" -PackagesDirectory .\packages -NonInteractive -Verbosity quiet
+}
+$ide = .\Build\vswhere.exe -latest -property productPath | Split-Path
+$props += "-p:DevEnvDir=$ide"
+.\PowerShellTools\prebuild.ps1
+dotnet publish -f net472 -c Release .\IronmanPowerShellHost\IronmanPowerShellHost.csproj -verbosity:quiet
 
 # Some dependent projects also have missing inputs. Preserve stage and diagnostic for each project.
 $PSNativeCommandUseErrorActionPreference = $false
@@ -73,9 +102,14 @@ foreach ($consumer in $dependents) {
     $log = @(msbuild $consumer @props -restore -t:Build -verbosity:minimal 2>&1)
     $code = $LASTEXITCODE
     $errors = @($log | Where-Object { $_ -match 'error ' })
-    $first = "$($errors | Select-Object -First 1)".Replace($pwd.Path, '<root>')
-    $record = "$consumer exit=$code $first"
-    Write-Host $record
+    $normalized = @($errors | ForEach-Object {
+        "$_".Replace($pwd.Path, '<root>') -replace '_[a-z0-9]+_wpftmp\.csproj','_temp_wpftmp.csproj'
+    } | Sort-Object -Unique)
+    if ($code -ne 0 -and !$normalized.Count) { throw "No diagnostic for $consumer" }
+    $normalized | ForEach-Object { "Error $consumer $_" } | Add-Content "$env:RUNNER_TEMP/$Label-dependents.txt"
+    $first = $normalized | Select-Object -First 1
+    $record = "$consumer exit=$code normalizedErrors=$($normalized.Count) $first"
+    Write-Host ($record -replace 'error ','diagnostic ')
     if ($code) { Write-Warning "Dependent build unavailable: $consumer" }
     if ($errors -match 'log4net') { throw "Unexpected log4net error in $consumer" }
     $record | Add-Content "$env:RUNNER_TEMP/$Label-dependents.txt"

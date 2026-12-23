@@ -134,8 +134,12 @@ _runspace.Open();
 
 function Test-Discovery {
     dotnet build $test -c Release --no-restore --verbosity quiet $targets '-p:B3Probe=DiscoveryProbe'
-    foreach ($scope in 'ambient','bounded') {
+    $provider = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.IIS.PowerShell.Provider\v4.0_10.0.0.0__31bf3856ad364e35\Microsoft.IIS.PowerShell.Provider.dll'
+    foreach ($scope in 'ambient','bounded','provider') {
         $env:B3_DISCOVERY_REPORT = "$reportDir/$scope.json"
+        # The third process differs from the second only by loading the runner's own
+        # IIS 10 provider immediately before UpdateCache. No machine settings change.
+        $env:B3_IIS_FILE = if ($scope -eq 'provider') { (Resolve-Path -LiteralPath $provider).Path } else { '' }
         $path = if ($scope -eq 'ambient') { $ambient } else { $bounded }
         $status = Invoke-B3Tests $scope 'FullyQualifiedName~ForkOnly.DiscoveryProbe' $path
         $data = Get-Content -LiteralPath $env:B3_DISCOVERY_REPORT -Raw | ConvertFrom-Json -AsHashtable
@@ -144,12 +148,18 @@ function Test-Discovery {
         if (!$data.cmdlet -or !$data.command -or !$data.parameter -or !$data.smaVersion.StartsWith("$env:B3_EXPECTED_SDK.")) {
             Add-Finding "$kind $scope incorrect SDK, module or completion result"
         }
-        if ($status -or !$data.success -or !$data.type) {
-            if ($scope -eq 'ambient' -and $kind -eq 'control' -and $data.pssnapin -and $data.stage -eq 'types') {
-                Write-Result "Control only — ambient type discovery failed with the previously observed PSSnapIn error. Inspect the recorded assembly failures."
-            } else {
-                Add-Finding "$kind $scope probe failed at $($data.stage)"
+        if ($status -or !$data.success -or !$data.type -or !$data.typeCount) {
+            Add-Finding "$kind $scope probe failed at $($data.stage)"
+            continue
+        }
+        if ($data.recovered) {
+            Write-Result "$kind $scope — default type completion FAILED. Excluding only Microsoft.IIS.Powershell.Provider restored type completion in that runspace."
+            if ($scope -eq 'bounded' -or $data.initialError -notmatch 'PSSnapIn' -or $data.assemblyFailures.Count -ne 1 -or
+                !$data.assemblyFailures[0].pssnapin -or $data.assemblyFailures[0].path -ne $provider -or $data.providerFiles[0] -ne $provider) {
+                Add-Finding "$kind $scope failure differs from the isolated IIS 10 type error"
             }
+        } elseif ($scope -eq 'provider' -or $data.assemblyFailures.Count -or $data.providerFiles.Count -or $data.initialError) {
+            Add-Finding "$kind $scope unexpected provider or assembly discovery result"
         }
         $results["$kind-$scope"] = $data
     }
@@ -179,8 +189,28 @@ if ($Mode -eq 'Suite') {
     }
     Write-Result 'This job checks SDK parity and the actual edits. Original assertion failures remain visible in the two TRX summaries.'
 } else {
-    foreach ($label in 'control-ambient','candidate-ambient','control-bounded','candidate-bounded') {
+    foreach ($label in 'control-ambient','candidate-ambient','control-bounded','candidate-bounded','control-provider','candidate-provider') {
         if (!$results[$label]) { Add-Finding "Missing $label report" }
+    }
+    if (!$problems.Count) {
+        foreach ($kind in 'control','candidate') {
+            $dir = "$env:RUNNER_TEMP/$kind-reports"
+            $clean = [string[]](Get-Content "$dir/bounded.json.types")
+            $recovered = [string[]](Get-Content "$dir/provider.json.types")
+            $lost = @([Linq.Enumerable]::Except($clean,$recovered,[StringComparer]::Ordinal))
+            Write-Result "$kind SDK-only to IIS exclusion — $($lost.Count) missing completion names."
+            if ($lost.Count) { $lost | Select-Object -First 10; Add-Finding "Recovery lost completions on $kind" }
+        }
+        foreach ($set in 'types','exports') {
+            $old = [string[]](Get-Content "$env:RUNNER_TEMP/control-reports/bounded.json.$set")
+            $new = [string[]](Get-Content "$env:RUNNER_TEMP/candidate-reports/bounded.json.$set")
+            $removed = @([Linq.Enumerable]::Except($old,$new,[StringComparer]::Ordinal))
+            $added = @([Linq.Enumerable]::Except($new,$old,[StringComparer]::Ordinal))
+            Write-Result "SDK-only $set — $($old.Count) vs $($new.Count) entries, $($removed.Count) names removed, $($added.Count) added."
+            $removed | Select-Object -First 25 | ForEach-Object { Write-Host "Removed $set $_" }
+            $added | Select-Object -First 25 | ForEach-Object { Write-Host "Added $set $_" }
+            if ($set -eq 'exports' -and $removed.Count) { Add-Finding 'Public SMA types removed' }
+        }
     }
 }
 if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }

@@ -23,6 +23,11 @@ namespace ForkOnly
         {
             var report = Environment.GetEnvironmentVariable("B3_DISCOVERY_REPORT");
             var expected = Environment.GetEnvironmentVariable("B3_EXPECTED_SDK");
+            var iisFile = Environment.GetEnvironmentVariable("B3_IIS_FILE");
+            const string providerName = "Microsoft.IIS.Powershell.Provider";
+            string initialError = null;
+            bool recovered = false;
+            string[] providerFiles = Array.Empty<string>();
             var stage = "sdk";
             string failure = null, smaVersion = null, smaPath = null, modulesError = null;
             var modulePaths = Array.Empty<string>();
@@ -90,10 +95,24 @@ namespace ForkOnly
                         return items;
                     });
                     var service = new RapidSenseService(server);
+                    if (!string.IsNullOrEmpty(iisFile))
+                    {
+                        var provider = Assembly.LoadFrom(iisFile);
+                        Assert.True(string.Equals(providerName, provider.GetName().Name, StringComparison.OrdinalIgnoreCase));
+                        Assert.Equal(new Version(10, 0, 0, 0), provider.GetName().Version);
+                    }
                     stage = "cache";
                     ExceptionDispatchInfo typeError = null;
                     try { service.UpdateCache(new RapidSenseOptions()); }
                     catch (Exception ex) when (stage == "types") { typeError = ExceptionDispatchInfo.Capture(ex); }
+                    providerFiles = assemblies.Where(a => string.Equals(a.GetName().Name, providerName,
+                        StringComparison.OrdinalIgnoreCase)).Select(a => a.Location).ToArray();
+                    if (!string.IsNullOrEmpty(iisFile))
+                    {
+                        Assert.Single(providerFiles);
+                        Assert.True(string.Equals(iisFile, providerFiles[0], StringComparison.OrdinalIgnoreCase));
+                        Assert.NotNull(typeError);
+                    }
 
                     // A type-load failure happens after the command cache was populated.
                     // Exercise that cache too, preserving the original exception if it failed.
@@ -111,7 +130,18 @@ namespace ForkOnly
                         if (typeError != null)
                         {
                             stage = "types";
-                            typeError.Throw();
+                            initialError = string.Join(" | ", Causes(typeError.SourceException));
+                            if (providerFiles.Length != 1 || !IsSnapIn(initialError)) typeError.Throw();
+                            // Require an exact reproduction in the implicated DLL before attempting
+                            // the product's existing single-assembly exclusion in this same runspace.
+                            var provider = assemblies.Single(a => !a.IsDynamic && a.Location == providerFiles[0]);
+                            var error = Assert.Throws<ReflectionTypeLoadException>(() => { provider.GetTypes(); });
+                            Assert.Contains(Causes(error), IsSnapIn);
+                            stage = "provider exclusion";
+                            service.UpdateCache(new RapidSenseOptions {
+                                IgnoredAssemblies = @"^Microsoft\.IIS\.Powershell\.Provider,"
+                            });
+                            recovered = true;
                         }
                     }
                     stage = "types";
@@ -119,6 +149,11 @@ namespace ForkOnly
                     typeCount = types.Length;
                     type = types.Any(x => x.InsertText == "System.Type");
                     Assert.True(type, "Missing System.Type completion");
+                    Assert.Contains(types, t => t.InsertText == "System.Management.Automation.PowerShell");
+                    File.WriteAllLines(report + ".types", types.Select(t => t.InsertText).OrderBy(s => s, StringComparer.Ordinal));
+                    var visible = assemblies.Where(a => !a.IsDynamic && a.GetName().Name == "System.Management.Automation")
+                        .Single().GetExportedTypes().Select(t => t.FullName).OrderBy(s => s, StringComparer.Ordinal);
+                    File.WriteAllLines(report + ".exports", visible);
                 }
                 finally
                 {
@@ -168,7 +203,7 @@ namespace ForkOnly
                 {
                     success = failure == null, stage, failure, smaVersion, smaPath, modulePaths, loadedModules,
                     modulesError, cmdlet, command, parameter, type, typeCount, pssnapin = IsSnapIn(failure),
-                    assemblyCount = assemblies.Length, assemblyFailures
+                    assemblyCount = assemblies.Length, assemblyFailures, providerFiles, initialError, recovered
                 }, new JsonSerializerOptions { WriteIndented = true }));
             }
         }

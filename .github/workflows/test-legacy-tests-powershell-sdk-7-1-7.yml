@@ -1,0 +1,54 @@
+name: Validate the legacy .NET Framework test project SDK patch
+on:
+  push:
+    branches: [test/legacy-tests-powershell-sdk-7-1-7]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  CANDIDATE: 8abaf9166fc3fb3cb32f71e9ee4680a358fe791e
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [control, candidate]
+    env:
+      BUILD_KIND: ${{ matrix.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Prepare clean control and product checkouts
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --list-sdks
+          dotnet --list-runtimes
+          msbuild -version
+          (Get-Command nuget.exe).Version.ToString()
+          git diff --exit-code $env:CANDIDATE HEAD -- . ':!.github/'
+          git diff --stat $env:BASE $env:CANDIDATE
+          $sha = if ($env:BUILD_KIND -eq 'control') { $env:BASE } else { $env:CANDIDATE }
+          git worktree add --detach "$env:RUNNER_TEMP/source" $sha
+      - name: Review NuGet graph and build Release Any CPU
+        run: ./.github/tests/Build-Legacy.ps1
+      - name: Inspect compiler inputs, SDK content and test discovery and run the breakpoint tests
+        run: ./.github/tests/Test-Legacy.ps1

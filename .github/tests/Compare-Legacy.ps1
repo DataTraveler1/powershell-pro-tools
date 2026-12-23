@@ -102,7 +102,28 @@ function Read-LegacyProject([string]$Side) {
     if (!($inputs -match '^reference\|') -or $control -ne [bool]($logs -match '^reference\|.*log4net\.dll$')) {
         throw 'Unexpected log4net compiler reference'
     }
-    $inputs = @($inputs | Where-Object { $_ -notmatch '[\\/]log4net\.(dll|xml|pdb)$' } |
+    # Assert the exact two framework references that disappear with log4net.
+    # Prove their origin in the package before comparing everything else.
+    $frameworkPattern = '^reference\|.*[\\/]\.NETFramework[\\/]v4\.7\.2[\\/]System\.(Configuration|Web)\.dll$'
+    $framework = @($inputs -match $frameworkPattern)
+    if ($control) {
+        $libPath = ($logs -match '^reference\|.*log4net\.dll$')[0].Substring(10)
+        $lib = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($libPath))
+        $declared = @($assets.targets.Values | ForEach-Object { $_['log4net/3.3.0'].frameworkAssemblies })
+        $dependencies = @($lib.GetReferencedAssemblies().Name)
+        Write-Host "log4net NuGet framework assemblies: $declared. DLL references: $dependencies"
+        $framework | Out-Host
+        if ($framework.Count -ne 2) { throw 'Unexpected baseline framework delta' }
+        foreach ($name in 'System.Configuration','System.Web') {
+            if ($name -notin ($declared + $dependencies) -or !($framework -like "*\$name.dll")) {
+                throw "Framework reference $name is not accounted for"
+            }
+        }
+        Report 'log4net supplies references to System.Configuration and System.Web from .NET Framework 4.7.2.'
+    } elseif ($framework.Count -or $logs.Count) { throw 'Unexpected residual package or framework reference' }
+    $inputs = @($inputs | Where-Object {
+        $_ -notmatch '[\\/]log4net\.(dll|xml|pdb)$' -and $_ -notmatch $frameworkPattern
+    } |
         ForEach-Object { $_ -replace [regex]::Escape($root),'<root>' })
 
     $dll = (Resolve-Path 'PowerShellToolsPro/obj/Release/PowerShellToolsPro.dll').Path

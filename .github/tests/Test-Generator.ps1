@@ -35,38 +35,16 @@ function Read-GeneratorMetadata([string]$File) {
     } finally { $pe.Dispose(); $stream.Dispose() }
 }
 
-$vswhere = Join-Path $env:RUNNER_TEMP 'control/Build/vswhere.exe'
-$install = & $vswhere -latest -products '*' -property installationPath
-if (!$install) { throw 'No Visual Studio installation found' }
-$ide = Join-Path $install 'Common7/IDE'
-$hosts = @(Get-ChildItem -LiteralPath $ide -Recurse -Filter 'Microsoft.VisualStudio.TextTemplating.VSHost*.dll' -File |
-    Where-Object { $_.Name -notlike '*.resources.dll' } |
-    Sort-Object @{Expression={ $_.Name -eq 'Microsoft.VisualStudio.TextTemplating.VSHost.15.0.dll' }; Descending=$true}, FullName)
-$hostDll = $null
-foreach ($file in $hosts) {
-    Write-Host "Checking installed SDK assembly $($file.FullName)"
-    if ('type Microsoft.VisualStudio.TextTemplating.VSHost.BaseCodeGeneratorWithSite' -in (Read-GeneratorMetadata $file.FullName)) {
-        $hostDll = $file
-        break
-    }
-}
-$reference = if ($hostDll) {
-    $id = [Reflection.AssemblyName]::GetAssemblyName($hostDll.FullName)
-    Write-Host "Using $($id.FullName) from $($hostDll.FullName)"
-    '<Reference Include="{0}"><HintPath>{1}</HintPath><Private>true</Private></Reference>' -f $id.Name, [Security.SecurityElement]::Escape($hostDll.FullName)
-} else {
-    Write-Host 'No installed VSHost assembly exposes the generator base. Use the Microsoft VSHost 15.0 package on both sides of this probe only.'
-    '<PackageReference Include="Microsoft.VisualStudio.TextTemplating.VSHost.15.0" Version="16.10.31321.278" />'
-}
+# Microsoft.VisualStudio.SDK 15.0.1 already brings in the matching VSHost 15.0
+# package. Do not mix it with the runner's Visual Studio 18 assemblies.
 $import = Join-Path $env:RUNNER_TEMP 'C3-Generator.targets'
 @'
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'PowerShellToolsPro'">
     <Compile Include="Templating\PowerShellGenerator.cs" />
-    __REFERENCE__
   </ItemGroup>
 </Project>
-'@ -replace '__REFERENCE__', $reference | Set-Content -LiteralPath $import -Encoding utf8
+'@ | Set-Content -LiteralPath $import -Encoding utf8
 $options += "-p:CustomAfterMicrosoftCommonTargets=$import"
 
 function Test-SupplementalGenerator([string]$Label) {
@@ -80,14 +58,16 @@ function Test-SupplementalGenerator([string]$Label) {
             $log = @(msbuild $project @options "-t:$phase" 2>&1)
             $code = $LASTEXITCODE
             Write-Host "$Label $phase exit $code"
-            $log | Where-Object { $_ -match 'error |MSB9008|VSHost|PowerShellGenerator\.cs|PowerShellToolsPro ->' } |
-                Select-Object -First 24 | ForEach-Object { Write-Host $_ }
+            $log | Where-Object { $_ -match 'error |MSB9008|PowerShellGenerator\.cs|PowerShellToolsPro ->' } |
+                Select-Object -Last 24 | ForEach-Object { Write-Host $_ }
+            if ($code) { $log | Select-Object -Last 8 | ForEach-Object { Write-Host $_ } }
             if ($code -and $phase -eq 'Restore') { throw 'Supplemental restore failed' }
         }
         $PSNativeCommandUseErrorActionPreference = $true
         git diff --exit-code HEAD -- $source $project PowerShellToolsPro.Shared
         $assets = Get-Content PowerShellToolsPro/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
         $logging = @($assets.libraries.Keys -match '^log4net/')
+        Write-Host "Original VSHost package $($assets.libraries.Keys -match 'TextTemplating.VSHost')"
         Write-Host "$Label $($assets.libraries.Count) assets, log4net $logging"
         if (($Label -eq 'control' -and ($logging -join '') -ne 'log4net/3.3.0') -or
             ($Label -eq 'candidate' -and $logging.Count)) { throw 'Unexpected logging graph' }
@@ -103,6 +83,7 @@ function Test-SupplementalGenerator([string]$Label) {
         $pkg = Get-ChildItem -Path $roots -Recurse -File -Filter 'PowerShellToolsPro.pkgdef' | Select-Object -First 1
         if (!$pkg) { throw 'VSSDK did not emit generator registration' }
         $reg = (Get-Content -LiteralPath $pkg.FullName -Raw).Replace($PWD.Path,'<checkout>')
+        Write-Host $reg
         foreach ($token in $guid, $class, 'FAE04EC1-301F-11D3-BF4B-00C04F79EFBC','164B10B9-B200-11D0-8C61-00A0C91E29D5') {
             if ($reg -notmatch [regex]::Escape($token)) { throw "Missing registration $token" }
         }

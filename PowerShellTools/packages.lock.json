@@ -350,18 +350,6 @@
         "resolved": "15.9.20",
         "contentHash": "j7KrBtZrD+YQPAu+8K1a0J7HgDf0X18bSnqu5llKXxHZ5Cb1t3eSlEtZPUDFqsv3RCBzByggjIBaxrmdvHxLqA=="
       },
-      "Microsoft.Build.Tasks.Core": {
-        "type": "Transitive",
-        "resolved": "15.9.20",
-        "contentHash": "q1YB/wGcivg8BrdTmq/ZtIKhViNPZ9jdf8dqh//lE9mQp36qSgwn+Qb+6ZyD/THMS+tLC1SJaC/QKO0v6+hBqg==",
-        "dependencies": {
-          "Microsoft.Build.Framework": "15.9.20",
-          "Microsoft.Build.Utilities.Core": "15.9.20",
-          "Microsoft.VisualStudio.Setup.Configuration.Interop": "1.16.30",
-          "System.Collections.Immutable": "1.5.0",
-          "System.Threading.Tasks.Dataflow": "4.5.24"
-        }
-      },
       "Microsoft.CodeAnalysis.BannedApiAnalyzers": {
         "type": "Transitive",
         "resolved": "2.9.4",
@@ -1189,7 +1177,6 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Build": "[15.9.20, )",
-          "Microsoft.Build.Tasks.Core": "[15.9.20, )",
           "Microsoft.Build.Utilities.Core": "[15.9.20, )",
           "PowerShellStandard.Library": "[5.1.0, )",
           "PowerShellToolsPro.Cmdlets": "[1.0.0, )",

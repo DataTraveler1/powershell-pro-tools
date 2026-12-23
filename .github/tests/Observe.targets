@@ -1,0 +1,5 @@
+<Project>
+  <Target Name="ObserveDesigner" AfterTargets="ResolveReferences" Condition="'$(MSBuildProjectName)' == 'WinFormDesigner'">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)\..\resolved.txt" Lines="@(ReferencePath)" Overwrite="true" />
+  </Target>
+</Project>

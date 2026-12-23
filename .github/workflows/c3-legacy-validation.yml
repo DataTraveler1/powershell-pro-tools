@@ -1,0 +1,76 @@
+name: Check the legacy Pro dependency and active VSIX packages
+on:
+  push:
+    branches: [test/c3-legacy-validation]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  CANDIDATE: 781bd3938efa8666ff6526c10956613ae3fffe57
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: ${{ matrix.scope }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [Legacy, Shipped, Generator]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Validate refs and prepare isolated worktrees
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --list-sdks
+          msbuild -version -nologo
+          (Get-Command nuget.exe).Version.ToString()
+          $PSVersionTable.PSVersion.ToString()
+          if ((git rev-parse "$env:CANDIDATE^") -ne $env:BASE) { throw 'Unexpected base' }
+          git diff --exit-code $env:CANDIDATE HEAD -- . ':!.github/'
+          $path = 'PowerShellToolsPro/PowerShellToolsPro.csproj'
+          if ((git diff --name-only $env:BASE $env:CANDIDATE) -cne $path) { throw 'Unexpected scope' }
+          git diff --exit-code $env:BASE $env:CANDIDATE -- . ":!$path"
+          git diff $env:BASE $env:CANDIDATE
+          git worktree add --detach "$env:RUNNER_TEMP/control" $env:BASE
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:CANDIDATE
+          $before = Get-Content -Raw "$env:RUNNER_TEMP/control/$path"
+          $after = Get-Content -Raw "$env:RUNNER_TEMP/candidate/$path"
+          $block = '(?m)^    <PackageReference Include="log4net">\r?\n      <Version>3\.3\.0</Version>\r?\n    </PackageReference>\r?\n'
+          if ([regex]::Matches($before,$block).Count -ne 1 -or ($before -creplace $block,'') -cne $after) { throw 'Unexpected project edit' }
+      - name: Compare restores, compiler inputs, metadata and the original VS registration failure
+        if: matrix.scope == 'Legacy'
+        run: ./.github/tests/Compare-Legacy.ps1
+      - name: Compare the actual Release solution and its shipped Visual Studio extensions
+        if: matrix.scope == 'Shipped'
+        run: ./.github/tests/Compare-Shipped.ps1
+      - name: Supplemental only - inspect the repository's excluded PowerShell generator
+        if: matrix.scope == 'Generator'
+        run: ./.github/tests/Test-Generator.ps1
+      - name: Verify the source, project references and vendored library were preserved
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($side in 'control','candidate') {
+              $dir = "$env:RUNNER_TEMP/$side"
+              git -C $dir diff --exit-code HEAD -- PowerShellToolsPro PowerShellToolsPro.Shared PowerShellTools.sln ThirdParty/log4net.dll
+              $dll = Get-FileHash -LiteralPath "$dir/ThirdParty/log4net.dll"
+              if ($dll.Hash -ne '4FFEECFA1564BCD632891C7E0F376669227ED177E4F34BD8FB25F493162D8C3A') { throw 'Vendored DLL changed' }
+          }

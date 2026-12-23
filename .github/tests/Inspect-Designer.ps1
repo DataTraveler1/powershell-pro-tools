@@ -36,6 +36,34 @@ foreach ($kind in 'control','candidate') {
             $s.Dispose()
             Write-Host "$kind resource $name $($resources[$name])"
         }
+        $reader = [IO.StreamReader]::new($asm.GetManifestResourceStream('costura.metadata'))
+        $metadata = $reader.ReadToEnd()
+        $reader.Dispose()
+        $libHash = (Get-FileHash $lib -Algorithm SHA1).Hash
+        $libName = 'costura.ims.formdesigner.dll.compressed'
+        if ($resources[$libName] -ne (Get-FileHash $lib).Hash) { throw 'Embedded library mismatch' }
+        $rows = @($metadata -split '\r?\n' | Where-Object { $_ })
+        if (!$rows.Count) { throw 'No metadata entries' }
+        foreach ($row in $rows) {
+            Write-Host "$kind metadata $row"
+            $fields = $row.Split('|')
+            if ($fields.Length -ne 6) { throw 'Unknown Costura record format' }
+            $stream = $asm.GetManifestResourceStream($fields[0])
+            if ($fields[0] -like '*.compressed') { $stream = [IO.Compression.DeflateStream]::new($stream,[IO.Compression.CompressionMode]::Decompress) }
+            $memory = [IO.MemoryStream]::new()
+            $stream.CopyTo($memory)
+            $stream.Dispose()
+            $memory.Position = 0
+            $digest = (Get-FileHash -InputStream $memory -Algorithm SHA1).Hash
+            if ($digest -cne $fields[4] -or $memory.Length -ne [long]$fields[5]) { throw "Metadata size/checksum discrepancy $row" }
+            $memory.Dispose()
+            if ($fields[0] -eq $libName -and $fields[4] -cne $libHash) { throw 'Wrong library checksum' }
+        }
+        if (!$metadata.Contains($libHash)) { throw 'Missing designer library metadata' }
+        $manifest = $metadata.Replace($libHash,'<verified IMS.FormDesigner checksum>')
+        Write-Host "$kind verified $($rows.Count) sizes and checksums. IMS.FormDesigner SHA1 $libHash"
+        if ($kind -eq 'control') { $controlManifest = $manifest }
+        elseif ($manifest -cne $controlManifest) { throw 'Costura metadata has differences beyond the verified checksum of IMS.FormDesigner' }
         if (!$methods.Count -or !$libMethods.Count -or !$refs.Count -or !$resources.Count) { throw 'Empty snapshot' }
         Write-Host "$kind exe $((Get-FileHash $exe).Hash) $($asm.ManifestModule.ModuleVersionId) $($methods.Count) methods, library $((Get-FileHash $lib).Hash) $($libMethods.Count) methods, $($refs.Count) references"
         if ($kind -eq 'control') {
@@ -50,6 +78,8 @@ foreach ($kind in 'control','candidate') {
             if ($resources[$name] -eq $expected.resources[$name]) { continue }
             if ($name -like 'costura.ims.formdesigner.dll*' -and $resources[$name] -eq (Get-FileHash $lib).Hash) {
                 Write-Host 'Embedded library bytes differ and match the corresponding build of IMS.FormDesigner with identical IL'
+            } elseif ($name -eq 'costura.metadata' -and $manifest -ceq $controlManifest) {
+                Write-Host 'Costura metadata differs only in the verified checksum of the rebuilt IMS.FormDesigner library'
             } else { throw "Changed embedded resource $name" }
         }
         Write-Host 'Direct release builds have matching assembly references, executable and library method bodies and external resource contents'

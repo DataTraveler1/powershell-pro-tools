@@ -172,6 +172,22 @@ namespace ForkOnly
                 Assert.Null(modulesError);
                 Assert.NotEmpty(modulePaths);
                 Assert.NotEmpty(loadedModules);
+                // The embedded SDK can persist module analysis after the command returns.
+                // Keep only the fresh process alive until a non-empty cache settles.
+                var watchCache = Environment.GetEnvironmentVariable("B3_WAIT_FOR_CACHE");
+                if (!string.IsNullOrEmpty(watchCache))
+                {
+                    Assert.Equal(watchCache, Environment.GetEnvironmentVariable("PSModuleAnalysisCachePath"));
+                    long previous = 0;
+                    for (int i = 0; i < 35; i++)
+                    {
+                        var file = new FileInfo(watchCache);
+                        var current = file.Exists ? file.Length : 0;
+                        if (current > 0 && previous == current) break;
+                        previous = current;
+                        System.Threading.Thread.Sleep(1000);
+                    }
+                }
                 stage = "complete";
             }
             catch (Exception ex)

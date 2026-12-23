@@ -143,6 +143,7 @@ function Test-Discovery {
         # Fresh and repeat use the same normal search paths but never share an
         # analysis cache with another revision. Confirm actual disk writes in the log.
         $env:PSModuleAnalysisCachePath = if ($scope -in 'fresh','repeat') { $cache } else { $defaultCache }
+        $env:B3_WAIT_FOR_CACHE = if ($scope -eq 'fresh') { $cache } else { '' }
         $before = if (Test-Path -LiteralPath $cache) { (Get-Item -LiteralPath $cache).Length } else { 0 }
         # The last process differs from the preceding one only by loading the runner's own
         # IIS 10 provider immediately before UpdateCache. No machine settings change.
@@ -155,6 +156,8 @@ function Test-Discovery {
         if ($scope -in 'fresh','repeat') {
             $after = if (Test-Path -LiteralPath $cache) { (Get-Item -LiteralPath $cache).Length } else { 0 }
             Write-Result "$kind $scope separate analysis cache bytes $before to $after, IIS loaded $($data.providerFiles.Count), recovery required $($data.recovered)."
+            if ($scope -eq 'fresh' -and $before -ne 0) { Add-Finding "$kind fresh cache not empty at start" }
+            if ($scope -eq 'repeat' -and !$before) { Add-Finding "$kind second process did not start with an existing disk cache" }
         }
         Write-Result "$kind $scope — SMA $($data.smaVersion), $($data.assemblyCount) assemblies, cmdlet $($data.cmdlet), command $($data.command), parameter $($data.parameter), type $($data.type)."
         if (!$data.cmdlet -or !$data.command -or !$data.parameter -or !$data.smaVersion.StartsWith("$env:B3_EXPECTED_SDK.")) {

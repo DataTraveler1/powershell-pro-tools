@@ -1,0 +1,166 @@
+name: Regenerate combined dependency graphs
+on:
+  push:
+    branches: [test/integration-graphs]
+permissions:
+  contents: read
+env:
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PENDING: 3ee9cabb1119d04d6a209fcb45521d78f4950fa7
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+
+jobs:
+  extension:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Rebuild lockfile in stages and check the two sets of removals
+        shell: pwsh
+        working-directory: vscode/powershellprotools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PENDING -- .
+          $out = (New-Item -ItemType Directory ../../combined-npm).FullName
+          "upstream=$env:BASE","pending=$env:PENDING","candidate=$env:GITHUB_SHA","node=$(node -v) npm=$(npm -v)" | Tee-Object -FilePath "$out/inputs.txt"
+          $options = '--package-lock-only','--ignore-scripts','--no-audit','--no-fund'
+          $files = 'out/extension.js','src/generated/vscodeApiMetadata.ts','../../HostInjection/Generated/VSCodeApi.g.cs'
+          $hashes = @{}
+          $removed = @('json-rpc2','websocket-driver','axios','follow-redirects','extract-zip','node-fetch','moment','uuid','debug','ms')
+          foreach ($stage in 'pending','A1','A1234','A1235','A12356') {
+            Write-Host "=== $stage ==="
+            switch ($stage) {
+              'A1' {
+                npm pkg delete dependencies.extract-zip dependencies.node-fetch dependencies.moment dependencies.uuid
+                npm install @options
+              }
+              'A1234' {
+                npm update js-yaml minimatch brace-expansion semver lodash @options
+              }
+              'A1235' {
+                git restore --source=141bf1891fc7666f66272826b7683ee68df10bd8 --worktree -- src/commands/convertToUdElement.ts
+                npm pkg delete dependencies.cheerio
+                npm install --save-exact parse5@3.0.3 @options
+                $removed += 'css-select','css-what','nth-check','cheerio','lodash'
+              }
+              'A12356' { npm install --save-dev 'esbuild@^0.25.12' @options }
+            }
+            $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+            if ($stage -ne 'pending') {
+              foreach ($name in $removed) {
+                if ($lock.packages.Keys -match "/node_modules/$name$|^node_modules/$name$") { throw "Unexpected $name" }
+              }
+            }
+            foreach ($key in $lock.packages.Keys -match '/(js-yaml|minimatch|brace-expansion|semver|lodash|cheerio|parse5|esbuild)$') {
+              Write-Host "$key $($lock.packages[$key].version)"
+            }
+            $dir = New-Item -Type Directory "$out/$stage"
+            Copy-Item package*.json $dir
+            if ($stage -in 'pending','A1','A1234','A12356') {
+              npm ci --no-audit --no-fund
+              npm ls --all --json | Out-Null
+              npm ls --omit=dev --all --json | Out-Null
+              npm run compile
+              node --check out/extension.js
+              npm run bundle -- --metafile=out/inputs.json
+              if ($stage -ne 'pending') {
+                $meta = Get-Content out/inputs.json -Raw | ConvertFrom-Json -AsHashtable
+                foreach ($name in $removed) {
+                  if ($meta.inputs.Keys -match "(^|/)node_modules/$name/" -or $meta.outputs.Values.imports.path -contains $name) { throw "Included $name" }
+                }
+              }
+              foreach ($file in $files) {
+                $sha = (Get-FileHash $file).Hash
+                Write-Host "$stage $file $sha"
+                if ($stage -eq 'pending') { $hashes[$file] = $sha }
+                elseif (($stage -eq 'A1' -or $file -ne 'out/extension.js') -and $sha -ne $hashes[$file]) { throw "Unexpected difference in $file" }
+              }
+              node ../../.github/tests/test-pipe.cjs
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: combined-npm
+          path: combined-npm/
+          retention-days: 14
+          if-no-files-found: error
+
+  dotnet:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Recompute overlapping locks after each project change
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PENDING -- . ':(exclude).github/**'
+          $out = (New-Item -ItemType Directory combined-dotnet).FullName
+          "upstream=$env:BASE","pending=$env:PENDING","candidate=$env:GITHUB_SHA","sdk=$(dotnet --version)" | Tee-Object -FilePath "$out/inputs.txt"
+          $hostProjects = 'PowerShellProTools.Host','PowerShellProTools.Host.Tests'
+          $projects = @('PowerShellToolsPro.MsBuild','PowerShellTools','PowerShellTools.2022','PowerShellTools.Test') + $hostProjects
+          function Set-PackageVersion($p, $old, $new) {
+            $file = (Resolve-Path "$p/$p.csproj").Path
+            $text = Get-Content -LiteralPath $file -Raw
+            $updated = $text.Replace($old,$new)
+            if ($updated -ceq $text) { throw "$file does not contain $old" }
+            $encoding = if ([IO.File]::ReadAllBytes($file)[0] -eq 239) { 'utf8BOM' } else { 'utf8' }
+            Set-Content $file -Value $updated -NoNewline -Encoding $encoding
+          }
+          foreach ($step in 'pending','B2','B23','B234') {
+            Write-Host "=== $step ==="
+            switch ($step) {
+              'B2' {
+                git restore --source=63b386749adab75ef2238382601772ac1c777209 --worktree -- PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj
+              }
+              'B23' {
+                foreach ($p in $hostProjects) {
+                  Set-PackageVersion $p 'Microsoft.PowerShell.SDK" Version="7.2.2"' 'Microsoft.PowerShell.SDK" Version="7.2.3"'
+                }
+              }
+              'B234' { Set-PackageVersion PowerShellTools.Test '<Version>7.1.4</Version>' '<Version>7.1.7</Version>' }
+            }
+            git diff -- '*.csproj'
+            dotnet restore PowerShellTools.sln --force-evaluate -v quiet
+            git diff --stat -- '*/packages.lock.json'
+            foreach ($p in $projects) {
+              $dest = (New-Item -Type Directory "$out/$step/$p" -Force).FullName
+              Copy-Item "$p/packages.lock.json" $dest
+              Copy-Item "$p/$p.csproj" $dest
+              $lock = Get-Content "$p/packages.lock.json" -Raw
+              if ($lock -match 'YamlDotNet') { throw "YAML in $p" }
+              if ($step -ne 'pending' -and $lock -match 'Microsoft.Build.Tasks.Core') { throw "Tasks.Core in $p" }
+              $assets = Get-Content "$p/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+              foreach ($key in $assets.libraries.Keys -match '^(Microsoft.Build.Tasks.Core|Microsoft.PowerShell.SDK|System.Management.Automation|Newtonsoft.Json)/') {
+                Write-Host "$step $p $key"
+              }
+              $json = @($assets.libraries.Keys -match '^Newtonsoft.Json/')
+              if ($json.Count -ne 1 -or [version]$json[0].Split('/')[1] -lt [version]'13.0.1') { throw "Json.NET in $p" }
+              if ($p -in $hostProjects -and $step -in 'B23','B234' -and !$assets.libraries.Contains('Microsoft.PowerShell.SDK/7.2.3')) { throw "SDK in $p" }
+              if ($p -eq 'PowerShellTools.Test' -and $step -eq 'B234' -and !$assets.libraries.Contains('Microsoft.PowerShell.SDK/7.1.7')) { throw 'Legacy SDK' }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: combined-dotnet
+          path: combined-dotnet/
+          retention-days: 14
+          if-no-files-found: error

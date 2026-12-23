@@ -179,34 +179,7 @@ jobs:
             try {
               $names = $zip.Entries.Name
               Write-Host "$($file.Name) $($names.Count) files. Task assemblies $($names -match 'MsBuild|Tasks.Core')"
-              if ($names -match '^(log4net|YamlDotNet|Microsoft\.Build\.Tasks\.Core)\.dll
-        run: |
-          $version = (Get-Content ./WinFormDesigner/version.txt -Raw).Trim()
-          msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$version -verbosity:minimal
-      - name: Build unsigned cmdlets
-        run: ./PowerShellToolsPro.Cmdlets/build.ps1
-      - name: Check Visual Studio packages, module and Merge-Script
-        run: |
-          if ('${{ matrix.version }}' -eq 'candidate') {
-            ./.github/tests/Test-JsonOutputs.ps1
-            ./.github/tests/Test-Cmdlets.ps1 -ModuleRoot ./PowerShellToolsPro.Cmdlets/out
-          } else {
-            ./.github/tests/Test-Module.ps1 -ModuleRoot ./PowerShellToolsPro.Cmdlets/out
-          }
-      - name: Run default VS Code build with a fresh npm install
-        run: |
-          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
-          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
-          Invoke-Build -File ./vscode/vscode.build.ps1
-      - name: Verify packaged binaries and JavaScript
-        run: |
-          if ('${{ matrix.version }}' -eq 'candidate') {
-            ./.github/tests/Test-JsonOutputs.ps1 -VSCode
-          }
-          Push-Location vscode/powershellprotools
-          ../../.github/tests/Test-Vsix.ps1 -Control:('${{ matrix.version }}' -eq 'upstream')
-          ../../.github/tests/Test-Extension.ps1 -Stage fresh
-) { throw 'Unexpected VSIX content' }
+              if ($names -match '^(log4net|YamlDotNet|Microsoft\.Build\.Tasks\.Core)\.dll$') { throw 'Unexpected VSIX content' }
             } finally { $zip.Dispose() }
           }
       - name: Rebuild Release x64

@@ -1,0 +1,50 @@
+name: Isolate the existing solution lock mismatch
+on:
+  push:
+    branches: [test/integration-lock]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT: 30295a6240d09a648052599376c0098166dd4595
+jobs:
+  lock:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Check both inputs with just the generated project name aligned
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --version
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/'
+          foreach ($sha in $env:BASE,$env:PRODUCT) {
+            $dir = Join-Path $env:RUNNER_TEMP $sha.Substring(0,8)
+            git worktree add --detach $dir $sha
+            Push-Location $dir
+            try {
+              $lock = 'PowerShellTools.Test/packages.lock.json'
+              $original = Get-Content $lock -Raw
+              $version = (Get-Content poshtools.version.txt -Raw).Trim()
+              if ($version -ne '2026.2.1') { throw "Recheck version $version" }
+              $expected = $original.Replace('"PowerShellTools.2025.11.0":','"PowerShellTools.2026.2.1":')
+              if ($expected -ceq $original) { throw 'Expected old project key' }
+              Set-Content $lock -Value $expected -Encoding utf8NoBOM -NoNewline
+              git diff -- $lock
+              git add -- $lock
+              dotnet restore PowerShellTools.sln --locked-mode -v quiet
+              git diff --exit-code -- '*/packages.lock.json'
+              if ((Get-Content $lock -Raw) -cne $expected) { throw 'Unexpected lockfile change' }
+              Write-Host "$sha full solution locked restore passed with only the project key changed"
+            } finally { Pop-Location }
+          }

@@ -81,4 +81,22 @@ if (Test-Path $assetsPath) {
     'blocked assets' | Add-Content $results
     $failed = $true
 }
+# The VSSDK can fail after compilation. Check the actual output from this attempt without altering the build.
+$binaries = @(Get-ChildItem -Path PowerShellToolsPro/obj -Recurse -File -Filter 'PowerShellToolsPro.dll' | Where-Object { $_.Directory.Name -eq 'Release' })
+if ($binaries.Count -ne 1) { throw "Expected one intermediate assembly, got $($binaries.Count)" }
+$binary = $binaries[0]
+$assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($binary.FullName))
+$refs = @($assembly.GetReferencedAssemblies().FullName)
+if ($refs -match '^log4net,') { throw 'Unexpected assembly reference to log4net' }
+$types = @($assembly.GetTypes())
+$resources = @($assembly.GetManifestResourceNames())
+$info = @(
+    "Intermediate $($assembly.FullName), $($binary.Length) bytes"
+    "Metadata references=$($refs.Count) types=$($types.Count) resources=$($resources.Count)"
+    foreach ($ref in $refs) { "Reference $ref" }
+    foreach ($type in $types) { "Type $($type.FullName)" }
+    foreach ($resource in $resources) { "Resource $resource" }
+)
+$info | ForEach-Object { Write-Host $_ }
+$info | Add-Content $results
 if ($missing.Count -or $failed) { throw 'Standalone legacy Pro validation incomplete. See the missing inputs and failing stages above.' }

@@ -1,0 +1,63 @@
+name: Resolve isolated VS Code dependency candidates
+on:
+  push:
+    branches: [test/vscode-lockfiles]
+permissions:
+  contents: read
+jobs:
+  locks:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Resolve against the same upstream lockfile without running install scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '73d0c4afcf90e1678c5dee981d6c74e97bb274f1'
+          git diff --exit-code $base HEAD -- vscode
+          $out = New-Item -Type Directory -Path candidates
+          "base=$base","candidate=$env:GITHUB_SHA","node=$(node -v)","npm=$(npm -v)" | Tee-Object -FilePath "$out/provenance.txt"
+          foreach ($id in 'A1','A2','A3','A4','A5','A6') {
+            $dir = New-Item -Type Directory -Path "$out/$id"
+            Copy-Item vscode/powershellprotools/package*.json $dir
+            Push-Location $dir
+            try {
+              Write-Host "Resolving $id"
+              $options = '--package-lock-only','--ignore-scripts','--no-audit','--no-fund'
+              switch ($id) {
+                'A1' {
+                  npm pkg delete dependencies.extract-zip dependencies.node-fetch dependencies.moment dependencies.uuid
+                  npm install @options
+                }
+                'A2' { npm update js-yaml minimatch brace-expansion @options }
+                'A3' { npm update semver @options }
+                'A4' { npm update lodash @options }
+                'A5' {
+                  npm pkg delete dependencies.cheerio
+                  npm install --save-exact parse5@3.0.3 @options
+                }
+                'A6' { npm install --save-dev 'esbuild@^0.25.0' @options }
+              }
+              $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+              foreach ($key in $lock.packages.Keys -match '/(extract-zip|node-fetch|moment|uuid|js-yaml|minimatch|brace-expansion|semver|lodash|cheerio|css-what|nth-check|parse5|esbuild)$') {
+                Write-Host "$key $($lock.packages[$key].version)"
+              }
+              Get-FileHash package*.json | Format-Table
+            } finally { Pop-Location }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vscode-candidates
+          path: candidates/
+          if-no-files-found: error
+          retention-days: 14

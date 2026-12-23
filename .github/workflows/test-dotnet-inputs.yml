@@ -1,0 +1,117 @@
+name: Inspect designer libraries and resolve isolated .NET graphs
+on:
+  push:
+    branches: [test/dotnet-inputs]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+
+jobs:
+  graph:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        change: [designer, msbuild, host, legacy]
+    timeout-minutes: 20
+    env:
+      CHANGE: ${{ matrix.change }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Restore control and isolated candidate
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --list-sdks
+          msbuild -version
+          (Get-Command nuget.exe).Version.ToString()
+          $name = $env:CHANGE
+          $projects = switch ($name) {
+            'msbuild' { 'PowerShellToolsPro.MsBuild','PowerShellTools','PowerShellTools.2022','PowerShellTools.Test' }
+            'legacy' { 'PowerShellTools.Test' }
+            'host' { 'PowerShellProTools.Host','PowerShellProTools.Host.Tests' }
+          }
+          $out = (New-Item -ItemType Directory evidence).FullName
+          "base=$env:BASE workflow=$env:GITHUB_SHA" | Set-Content "$out/inputs.txt"
+          foreach ($kind in 'control','candidate') {
+            git worktree add --detach "$env:RUNNER_TEMP/$kind" $env:BASE
+            Push-Location "$env:RUNNER_TEMP/$kind"
+            if ($kind -eq 'candidate') {
+              function Edit-Input($path, $pattern, $replacement) {
+                $old = Get-Content $path -Raw
+                $updated = $old -replace $pattern, $replacement
+                if ($old -ceq $updated) { throw "No change $path" }
+                $encoding = if (([IO.File]::ReadAllBytes((Resolve-Path $path).Path))[0] -eq 239) { 'utf8BOM' } else { 'utf8' }
+                Set-Content -Path $path -Value $updated -Encoding $encoding -NoNewline
+                git add $path
+              }
+              switch ($name) {
+                'designer' {
+                  Edit-Input 'WinFormDesigner/packages.config' '(System.Net.Http" version=")4.3.0' '${1}4.3.4'
+                  Edit-Input 'WinFormDesigner/packages.config' '(System.Text.RegularExpressions" version=")4.3.0' '${1}4.3.1'
+                }
+                'msbuild' {
+                  Edit-Input 'PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj' '(?m)^[\t ]*<PackageReference Include="Microsoft.Build.Tasks.Core"[^\n]+\n' ''
+                }
+                'host' {
+                  foreach ($p in $projects) {
+                    Edit-Input "$p/$p.csproj" 'Microsoft.PowerShell.SDK" Version="7.2.2"' 'Microsoft.PowerShell.SDK" Version="7.2.3"'
+                  }
+                }
+                'legacy' {
+                  Edit-Input 'PowerShellTools.Test/PowerShellTools.Test.csproj' '(?m)^[\t ]*<PackageReference Include="Microsoft.PowerShell.SDK">\s*<Version>7.1.4</Version>\s*</PackageReference>\r?\n' ''
+                }
+              }
+              git diff --cached | Tee-Object "$out/inputs.patch"
+              git -c user.name=DataTraveler1 -c user.email=537287+DataTraveler1@users.noreply.github.com commit -m "Trial $name inputs"
+              "candidate=$(git rev-parse HEAD) tree=$(git rev-parse 'HEAD^{tree}')" | Add-Content "$out/inputs.txt"
+            }
+            if ($name -eq 'designer') {
+              foreach ($p in 'FormDesigner','WinFormDesigner') {
+                nuget restore "$p/packages.config" -PackagesDirectory packages -NonInteractive -Verbosity quiet
+              }
+              Get-ChildItem 'packages/System.Net.Http.4.*/lib/*/System.Net.Http.dll','packages/System.Text.RegularExpressions.4.*/lib/*/System.Text.RegularExpressions.dll' | ForEach-Object {
+                Write-Host "$kind $_ $([Reflection.AssemblyName]::GetAssemblyName($_.FullName).FullName)"
+              }
+            } else {
+              $target = if ($name -eq 'host') { 'PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj' } else { 'PowerShellTools.sln' }
+              dotnet restore $target --force-evaluate -v quiet
+              git diff --stat -- '*/packages.lock.json'
+              foreach ($p in $projects) {
+                New-Item -Path "$out/$kind/$p" -ItemType Directory -Force | Out-Null
+                Copy-Item "$p/packages.lock.json" "$out/$kind/$p"
+                $assets = Get-Content "$p/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+                foreach ($k in $assets.targets.Keys) {
+                  foreach ($key in $assets.targets[$k].Keys -match '^(Microsoft.Build.Tasks.Core|Microsoft.PowerShell.SDK|System.Management.Automation)/') {
+                    Write-Host "$kind $p $k $key $($assets.targets[$k][$key].Keys)"
+                    if ($name -eq 'legacy' -and $key -like 'Microsoft.PowerShell.SDK/*') { $assets.targets[$k][$key] | ConvertTo-Json -Depth 8 }
+                  }
+                }
+              }
+            }
+            Pop-Location
+          }
+          Get-Content "$out/inputs.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: graph-${{ matrix.change }}
+          path: evidence/
+          retention-days: 5

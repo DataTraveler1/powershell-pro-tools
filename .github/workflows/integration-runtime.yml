@@ -1,0 +1,73 @@
+name: Compare combined PowerShell runtime and task behavior
+on:
+  push:
+    branches: [test/integration-runtime]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT: 30295a6240d09a648052599376c0098166dd4595
+  BUILD_KIND: candidate
+jobs:
+  exercises:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tasks, host, solution-lock]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Check out the product tree
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/'
+          git worktree add --detach "$env:RUNNER_TEMP/source" $env:PRODUCT
+          dotnet --list-sdks
+          msbuild -version
+          if ('${{ matrix.suite }}' -ne 'tasks') {
+            git worktree add --detach "$env:RUNNER_TEMP/control" $env:BASE
+          }
+      - name: Check the complete solution in locked mode for both revisions
+        if: matrix.suite == 'solution-lock'
+        run: |
+          $failed = @()
+          foreach ($label in 'control','source') {
+            Push-Location "$env:RUNNER_TEMP/$label"
+            dotnet restore PowerShellTools.sln --locked-mode -v quiet
+            $code = $LASTEXITCODE
+            Write-Host "$label solution locked mode exit $code"
+            if ($code) { $failed += $label }
+            git diff --stat -- '*/packages.lock.json'
+            Pop-Location
+          }
+          if ($failed.Count) { throw "Full solution locked mode unavailable on $failed" }
+      - name: Build Release Any CPU and record .NET Framework compiler inputs
+        if: matrix.suite == 'tasks'
+        run: ./.github/tests/Build-Legacy.ps1
+      - name: Execute both MSBuild tasks and verify the output
+        if: matrix.suite == 'tasks'
+        run: ./.github/tests/Test-Tasks.ps1
+      - name: Compare SDK assets and exercise real breakpoint methods
+        if: always() && matrix.suite == 'tasks'
+        run: ./.github/tests/Test-Legacy.ps1
+      - name: Compare individual host test outcomes with unmodified upstream
+        if: matrix.suite == 'host'
+        run: ./.github/tests/Compare-Host.ps1
+      - name: Start combined host and execute a named pipe request
+        if: always() && matrix.suite == 'host'
+        run: ./.github/tests/Probe-Host.ps1

@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $test = 'PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
 $ambient = $env:PSModulePath
+$defaultCache = $env:PSModuleAnalysisCachePath
 $results = @{}
 $problems = [Collections.Generic.List[string]]::new()
 
@@ -135,15 +136,26 @@ _runspace.Open();
 function Test-Discovery {
     dotnet build $test -c Release --no-restore --verbosity quiet $targets '-p:B3Probe=DiscoveryProbe'
     $provider = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.IIS.PowerShell.Provider\v4.0_10.0.0.0__31bf3856ad364e35\Microsoft.IIS.PowerShell.Provider.dll'
-    foreach ($scope in 'ambient','bounded','provider') {
+    $cache = Join-Path $reportDir 'ModuleAnalysisCache'
+    if (Test-Path -LiteralPath $cache) { throw "New $kind cache was expected to be empty" }
+    foreach ($scope in 'ambient','fresh','repeat','bounded','provider') {
         $env:B3_DISCOVERY_REPORT = "$reportDir/$scope.json"
-        # The third process differs from the second only by loading the runner's own
+        # Fresh and repeat use the same normal search paths but never share an
+        # analysis cache with another revision. Confirm actual disk writes in the log.
+        $env:PSModuleAnalysisCachePath = if ($scope -in 'fresh','repeat') { $cache } else { $defaultCache }
+        $before = if (Test-Path -LiteralPath $cache) { (Get-Item -LiteralPath $cache).Length } else { 0 }
+        # The last process differs from the preceding one only by loading the runner's own
         # IIS 10 provider immediately before UpdateCache. No machine settings change.
         $env:B3_IIS_FILE = if ($scope -eq 'provider') { (Resolve-Path -LiteralPath $provider).Path } else { '' }
-        $path = if ($scope -eq 'ambient') { $ambient } else { $bounded }
+        $path = if ($scope -in 'ambient','fresh','repeat') { $ambient } else { $bounded }
         $status = Invoke-B3Tests $scope 'FullyQualifiedName~ForkOnly.DiscoveryProbe' $path
+        $env:PSModuleAnalysisCachePath = $defaultCache
         $data = Get-Content -LiteralPath $env:B3_DISCOVERY_REPORT -Raw | ConvertFrom-Json -AsHashtable
         Write-Host ($data | ConvertTo-Json -Depth 12)
+        if ($scope -in 'fresh','repeat') {
+            $after = if (Test-Path -LiteralPath $cache) { (Get-Item -LiteralPath $cache).Length } else { 0 }
+            Write-Result "$kind $scope separate analysis cache bytes $before to $after, IIS loaded $($data.providerFiles.Count), recovery required $($data.recovered)."
+        }
         Write-Result "$kind $scope — SMA $($data.smaVersion), $($data.assemblyCount) assemblies, cmdlet $($data.cmdlet), command $($data.command), parameter $($data.parameter), type $($data.type)."
         if (!$data.cmdlet -or !$data.command -or !$data.parameter -or !$data.smaVersion.StartsWith("$env:B3_EXPECTED_SDK.")) {
             Add-Finding "$kind $scope incorrect SDK, module or completion result"
@@ -166,7 +178,8 @@ function Test-Discovery {
 }
 
 $targets = "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot\B3.targets"
-$order = if ($Mode -eq 'Discovery') { 'candidate','control' } else { 'control','candidate' }
+# Reverse the previous discovery run's order and use the same comparison in both directions.
+$order = 'control','candidate'
 foreach ($kind in $order) {
     Push-Location "$env:RUNNER_TEMP/$kind"
     try {
@@ -180,6 +193,7 @@ foreach ($kind in $order) {
         Add-Finding "$kind failed at $($_.InvocationInfo.PositionMessage) $($_.Exception.Message)"
     } finally {
         $env:PSModulePath = $ambient
+        $env:PSModuleAnalysisCachePath = $defaultCache
         Pop-Location
     }
 }
@@ -189,10 +203,20 @@ if ($Mode -eq 'Suite') {
     }
     Write-Result 'This job checks SDK parity and the actual edits. Original assertion failures remain visible in the two TRX summaries.'
 } else {
-    foreach ($label in 'control-ambient','candidate-ambient','control-bounded','candidate-bounded','control-provider','candidate-provider') {
+    foreach ($label in 'control-ambient','candidate-ambient','control-bounded','candidate-bounded','control-provider','candidate-provider',
+                        'control-fresh','candidate-fresh','control-repeat','candidate-repeat') {
         if (!$results[$label]) { Add-Finding "Missing $label report" }
     }
     if (!$problems.Count) {
+        foreach ($scope in 'fresh','repeat') {
+            $old = $results["control-$scope"]
+            $new = $results["candidate-$scope"]
+            if ($old.recovered -ne $new.recovered -or $old.providerFiles.Count -ne $new.providerFiles.Count) {
+                Add-Finding "Separate cache behavior differs between SDKs in $scope"
+            } else {
+                Write-Result "Same IIS loading and default type-completion outcome in $scope processes."
+            }
+        }
         foreach ($kind in 'control','candidate') {
             $dir = "$env:RUNNER_TEMP/$kind-reports"
             $clean = [string[]](Get-Content "$dir/bounded.json.types")

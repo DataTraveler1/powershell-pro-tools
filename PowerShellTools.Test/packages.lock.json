@@ -4,9 +4,9 @@
     ".NETFramework,Version=v4.7.2": {
       "Microsoft.PowerShell.SDK": {
         "type": "Direct",
-        "requested": "[7.1.4, )",
-        "resolved": "7.1.4",
-        "contentHash": "KpMfgi285u6lckqF75UIBR15amcsJdMxrCUI88w5RasOadVJLcoI1YK+5QXWqVVr5zDZk9fBGuVcliM+A6RWiQ=="
+        "requested": "[7.1.7, )",
+        "resolved": "7.1.7",
+        "contentHash": "4HTpDlKwAiZL2QFXNiWZYLpF7Up91AtmttYPukVVfJZ5tBiYu0UhxlW+BQ5o1Kn/wqUCHn9CvaRuYzaDdwmRIQ=="
       },
       "Microsoft.VisualStudio.SDK": {
         "type": "Direct",
@@ -222,18 +222,6 @@
         "type": "Transitive",
         "resolved": "15.9.20",
         "contentHash": "j7KrBtZrD+YQPAu+8K1a0J7HgDf0X18bSnqu5llKXxHZ5Cb1t3eSlEtZPUDFqsv3RCBzByggjIBaxrmdvHxLqA=="
-      },
-      "Microsoft.Build.Tasks.Core": {
-        "type": "Transitive",
-        "resolved": "15.9.20",
-        "contentHash": "q1YB/wGcivg8BrdTmq/ZtIKhViNPZ9jdf8dqh//lE9mQp36qSgwn+Qb+6ZyD/THMS+tLC1SJaC/QKO0v6+hBqg==",
-        "dependencies": {
-          "Microsoft.Build.Framework": "15.9.20",
-          "Microsoft.Build.Utilities.Core": "15.9.20",
-          "Microsoft.VisualStudio.Setup.Configuration.Interop": "1.16.30",
-          "System.Collections.Immutable": "1.5.0",
-          "System.Threading.Tasks.Dataflow": "4.5.24"
-        }
       },
       "Microsoft.Build.Utilities.Core": {
         "type": "Transitive",
@@ -1281,7 +1269,6 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Build": "[15.9.20, )",
-          "Microsoft.Build.Tasks.Core": "[15.9.20, )",
           "Microsoft.Build.Utilities.Core": "[15.9.20, )",
           "PowerShellStandard.Library": "[5.1.0, )",
           "PowerShellToolsPro.Cmdlets": "[1.0.0, )",

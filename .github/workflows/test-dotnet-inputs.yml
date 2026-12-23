@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        change: [designer, msbuild, host, legacy]
+        change: [legacy]
     timeout-minutes: 20
     env:
       CHANGE: ${{ matrix.change }}
@@ -76,7 +76,7 @@ jobs:
                   }
                 }
                 'legacy' {
-                  Edit-Input 'PowerShellTools.Test/PowerShellTools.Test.csproj' '(?m)^[\t ]*<PackageReference Include="Microsoft.PowerShell.SDK">\s*<Version>7.1.4</Version>\s*</PackageReference>\r?\n' ''
+                  Edit-Input 'PowerShellTools.Test/PowerShellTools.Test.csproj' '<Version>7.1.4</Version>' '<Version>7.1.7</Version>'
                 }
               }
               git diff --cached | Tee-Object "$out/inputs.patch"

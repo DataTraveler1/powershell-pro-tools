@@ -159,3 +159,8 @@ if ($reports.control.Hash -ceq $reports.candidate.Hash) {
     throw 'Inspect differences in deterministic intermediate binaries'
 }
 Report 'This comparison covers package removal and the registration failure. Neither revision built a standalone VSIX.'
+# Actions propagates the last native command's status. After both negative
+# builds have been checked, finish by verifying the tracked inputs as well.
+foreach ($side in 'control','candidate') {
+    git -C "$env:RUNNER_TEMP/$side" diff --exit-code HEAD -- PowerShellToolsPro PowerShellToolsPro.Shared
+}

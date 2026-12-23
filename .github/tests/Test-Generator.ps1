@@ -1,6 +1,6 @@
 # Supplemental only. The real legacy project does not compile its own generator.
-# Add that existing source through a runner-side import. Keep the original project
-# references, VSSDK registration, target framework and VSIX manifest intact.
+# Use the real source and an x86 copy of the manifest for pre-2022 Visual
+# Studio. The Legacy job separately exercises the unchanged project.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $project = 'PowerShellToolsPro/PowerShellToolsPro.csproj'
@@ -42,6 +42,8 @@ $import = Join-Path $env:RUNNER_TEMP 'C3-Generator.targets'
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'PowerShellToolsPro'">
     <Compile Include="Templating\PowerShellGenerator.cs" />
+    <None Remove="Manifest\$(VSTarget)\source.extension.vsixmanifest" />
+    <None Include="obj\C3\source.extension.vsixmanifest" />
   </ItemGroup>
 </Project>
 '@ | Set-Content -LiteralPath $import -Encoding utf8
@@ -53,6 +55,16 @@ function Test-SupplementalGenerator([string]$Label) {
         Write-Host "Supplemental generator only, $Label $(git rev-parse HEAD)"
         $sourceHash = (Get-FileHash $source).Hash
         if (Select-String -Path $project -Pattern 'PowerShellGenerator\.cs') { throw 'The generator is already included' }
+        $manifest = [xml](Get-Content -Raw PowerShellToolsPro/Manifest/source.extension.vsixmanifest)
+        $target = $manifest.PackageManifest.Installation.InstallationTarget
+        if ($target.Version -ne '[14.0,17.0]' -or $target.ProductArchitecture) { throw 'Unexpected legacy target' }
+        $target.SetAttribute('Version', '[14.0,17.0)')
+        $arch = $manifest.CreateElement('ProductArchitecture', $target.NamespaceURI)
+        $arch.InnerText = 'x86'
+        [void]$target.AppendChild($arch)
+        $folder = New-Item -ItemType Directory -Force -Path PowerShellToolsPro/obj/C3
+        $manifest.Save((Join-Path $folder.FullName 'source.extension.vsixmanifest'))
+        Write-Host 'Supplemental manifest copy targets x86 and excludes VS 17.0. The tracked manifest is unchanged.'
         $PSNativeCommandUseErrorActionPreference = $false
         foreach ($phase in 'Restore','Build') {
             $log = @(msbuild $project @options "-t:$phase" 2>&1)
@@ -64,7 +76,7 @@ function Test-SupplementalGenerator([string]$Label) {
             if ($code -and $phase -eq 'Restore') { throw 'Supplemental restore failed' }
         }
         $PSNativeCommandUseErrorActionPreference = $true
-        git diff --exit-code HEAD -- $source $project PowerShellToolsPro.Shared
+        git diff --exit-code HEAD -- PowerShellToolsPro PowerShellToolsPro.Shared
         $assets = Get-Content PowerShellToolsPro/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
         $logging = @($assets.libraries.Keys -match '^log4net/')
         Write-Host "Original VSHost package $($assets.libraries.Keys -match 'TextTemplating.VSHost')"
@@ -95,6 +107,15 @@ function Test-SupplementalGenerator([string]$Label) {
         try {
             $entries = @($zip.Entries.FullName)
             Write-Host "$Label $($entries.Count) entries, logging files $($entries -match 'log4net')"
+            $xmlReader = [IO.StreamReader]::new($zip.GetEntry('extension.vsixmanifest').Open())
+            try { $packed = [xml]$xmlReader.ReadToEnd() } finally { $xmlReader.Dispose() }
+            $installed = $packed.PackageManifest.Installation.InstallationTarget
+            if ($packed.PackageManifest.Metadata.Identity.Id -cne $manifest.PackageManifest.Metadata.Identity.Id -or
+                $installed.Version -ne '[14.0,17.0)' -or $installed.ProductArchitecture -ne 'x86') {
+                throw 'Unexpected supplemental VSIX identity or platform'
+            }
+            $paths = @($entries | Where-Object { $_ -notmatch '(^|/)log4net\.' } |
+                ForEach-Object { $_ -replace 'core-properties/[^/]+\.psmdcp$', 'core-properties/_.psmdcp' } | Sort-Object)
             foreach ($ext in 'dll','pkgdef') {
                 $entry = $zip.Entries | Where-Object { $_.Name -eq "PowerShellToolsPro.$ext" } | Select-Object -First 1
                 if (!$entry) { throw "Missing packaged $ext" }
@@ -107,7 +128,7 @@ function Test-SupplementalGenerator([string]$Label) {
             }
             if ($Label -eq 'candidate' -and ($entries -match '(^|/)log4net\.')) { throw 'Unexpected packaged log4net' }
         } finally { $zip.Dispose() }
-        return [ordered]@{ Source = $sourceHash; Metadata = $metadata; Registration = $reg } | ConvertTo-Json -Compress -Depth 4
+        return [ordered]@{ Source = $sourceHash; Metadata = $metadata; Registration = $reg; Paths = $paths } | ConvertTo-Json -Compress -Depth 4
     } finally { Pop-Location }
 }
 
@@ -117,5 +138,5 @@ foreach ($kind in 'control','candidate') {
     catch { Write-Warning "$kind supplemental failure $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" }
 }
 if ($outputs.Count -ne 2 -or !$outputs.control -or !$outputs.candidate) { throw 'Incomplete generator probe' }
-if ($outputs.control -cne $outputs.candidate) { throw 'Generator inputs, metadata, IL or registration differ' }
+if ($outputs.control -cne $outputs.candidate) { throw 'Generator inputs, metadata, IL, registration or VSIX paths differ' }
 Write-Host 'Supplemental generator source, assembly references, method IL, registration and package checks passed. The unchanged project still omits its generator.'

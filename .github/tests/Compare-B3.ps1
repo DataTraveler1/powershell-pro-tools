@@ -1,0 +1,186 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidateSet('Suite','Discovery')][string]$Mode)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$test = 'PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+$ambient = $env:PSModulePath
+$results = @{}
+$problems = [Collections.Generic.List[string]]::new()
+
+function Add-Finding([string]$Description) {
+    $problems.Add($Description)
+    Write-Warning $Description
+}
+
+function Write-Result([string]$Description) {
+    Write-Host $Description
+    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "- $Description"
+}
+
+function Confirm-LockedGraph([string]$Kind) {
+    $sdk = $env:B3_EXPECTED_SDK
+    $http = if ($Kind -eq 'control') { '6.0.0' } else { '6.0.1' }
+    dotnet restore $test --locked-mode --verbosity quiet
+    git diff --exit-code -- '*/packages.lock.json'
+    foreach ($project in 'PowerShellProTools.Host','PowerShellProTools.Host.Tests') {
+        $assets = Get-Content "$project/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+        $graph = $assets.targets['net6.0']
+        $versions = @('Microsoft.PowerShell.SDK', 'System.Management.Automation',
+            'Microsoft.Management.Infrastructure.CimCmdlets', 'Microsoft.PowerShell.Commands.Diagnostics',
+            'Microsoft.PowerShell.Commands.Management', 'Microsoft.PowerShell.Commands.Utility',
+            'Microsoft.PowerShell.ConsoleHost', 'Microsoft.PowerShell.CoreCLR.Eventing',
+            'Microsoft.PowerShell.Security', 'Microsoft.WSMan.Management', 'Microsoft.WSMan.Runtime')
+        foreach ($package in $versions) {
+            if (!$graph["$package/$sdk"]) { throw "Missing $package/$sdk in $project" }
+        }
+        if (!$graph["System.Net.Http.WinHttpHandler/$http"]) { throw "Unexpected WinHttpHandler in $project" }
+        Write-Host "$project verified 11 PowerShell packages at $sdk and WinHttpHandler at $http"
+    }
+}
+
+function Invoke-B3Tests([string]$Label,[string]$Filter,[string]$ModulePath) {
+    $env:PSModulePath = $ModulePath
+    $extra = @()
+    if ($Filter) { $extra = @('--filter',$Filter) }
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        dotnet test $test -c Release --no-build --no-restore @extra --results-directory $reportDir --logger "trx;LogFileName=$Label.trx" --blame-hang-timeout 100s --verbosity quiet | Out-Host
+        $exit = $LASTEXITCODE
+    } finally {
+        $env:PSModulePath = $ambient
+        $PSNativeCommandUseErrorActionPreference = $true
+    }
+    $trx = [xml](Get-Content "$reportDir/$Label.trx" -Raw)
+    $rows = @($trx.TestRun.Results.UnitTestResult | Sort-Object testName)
+    if (!$rows.Count -or $rows.Count -ne @($rows.testName | Sort-Object -Unique).Count) { throw "Invalid $Label discovery" }
+    $failed = @($rows | Where-Object outcome -eq 'Failed')
+    $passed = @($rows | Where-Object outcome -eq 'Passed')
+    $skipped = @($rows | Where-Object outcome -eq 'NotExecuted')
+    Write-Result "$kind $Label on $env:B3_EXPECTED_SDK — exit $exit, $($passed.Count) passed, $($failed.Count) failed, $($skipped.Count) skipped."
+    if (($failed.Count -gt 0 -and $exit -ne 1) -or (!$failed.Count -and $exit -ne 0)) { throw "Unexpected $Label test runner exit $exit" }
+    $records = @($rows | ForEach-Object {
+        $msg = ([string]$_.Output.ErrorInfo.Message).Replace($PWD.Path,'<checkout>')
+        [ordered]@{name=$_.testName; outcome=$_.outcome; message=$msg}
+    })
+    if ($Label -in 'original','imported') {
+        $results["$kind-$Label"] = $records
+        $records | ForEach-Object { Write-Host "$kind $Label $($_.name) $($_.outcome) $($_.message)" }
+        $rapid = @($failed | Where-Object testName -like '*RapidSenseServiceTest.*')
+        $other = @($failed | Where-Object testName -notlike '*RapidSenseServiceTest.*')
+        $expected = @('ShouldConvertBasicCommandToSplat','ShouldConvertCommandWithCommandToSplat',
+            'ShouldConvertCommandWithBareStringToSplat','ShouldLeaveUnknownArguments',
+            'ShouldConvertColonArguments','ShouldExtractIndentedFunctionWithReadBeforeWriteParameters')
+        if ($rows.Count -ne 44 -or $skipped.Count -ne 1 -or $skipped[0].testName -notlike '*.ShouldCompleteFile' -or
+            $other.Count -ne 6 -or (Compare-Object $expected @($other | ForEach-Object { $_.testName.Split('.')[-1] }))) {
+            Add-Finding "$kind $Label changed discovery or refactoring failures"
+        }
+        if ($Label -eq 'original') {
+            if ($passed.Count -ne 22 -or $rapid.Count -ne 15 -or @($rapid | Where-Object { $_.Output.ErrorInfo.Message -notmatch "Get-CompletionItem.*not recognized" }).Count) {
+                Add-Finding "$kind original did not reproduce the 15 missing command failures"
+            }
+        } elseif ($passed.Count -ne 37 -or $rapid.Count -or @($passed | Where-Object testName -like '*RapidSenseServiceTest.*').Count -ne 15) {
+            Add-Finding "$kind imported fixture did not pass the 15 active completion tests"
+        }
+    } elseif ($rows.Count -ne 1 -or $skipped.Count -ne 0) {
+        Add-Finding "$kind $Label did not execute exactly one probe"
+    }
+    return $exit
+}
+
+function Compare-Reports($Left,$Right,[string]$Description) {
+    if (!$Left -or !$Right) { Add-Finding "Missing results for $Description"; return }
+    $x = ConvertTo-Json -InputObject $Left -Compress -Depth 32
+    $y = ConvertTo-Json -InputObject $Right -Compress -Depth 32
+    if ($x -cne $y) { Add-Finding "Mismatch in $Description" }
+    else { Write-Result "Matched $Description." }
+}
+
+function Test-HostSuite {
+    dotnet build $test -c Release --no-restore --verbosity quiet
+    $null = Invoke-B3Tests 'original' '' $ambient
+    # Generate a temporary fixture copy. The only added code imports the assembly that
+    # exports Get-CompletionItem. No source files in either product checkout are edited.
+    $source = Get-Content 'PowerShellProTools.Host.Tests/RapidSenseServiceTest.cs' -Raw
+    $anchor = '_runspace.Open();'
+    if ([regex]::Matches($source,[regex]::Escape($anchor)).Count -ne 1) { throw 'Fixture changed' }
+    $import = @'
+_runspace.Open();
+            using (var importer = PowerShell.Create())
+            {
+                importer.Runspace = _runspace;
+                importer.AddCommand("Import-Module")
+                    .AddParameter("Name", typeof(HostInjection.GetCompletionItemCommand).Assembly.Location)
+                    .AddParameter("ErrorAction", ActionPreference.Stop).Invoke();
+            }
+'@
+    $copy = "$reportDir/RapidSenseServiceTest.cs"
+    Set-Content -LiteralPath $copy -Value $source.Replace($anchor,$import) -NoNewline
+    dotnet build $test -c Release --no-restore --verbosity quiet $targets "-p:B3Fixture=$copy" '-p:B3Probe=RefactorProbe'
+    $null = Invoke-B3Tests 'imported' 'FullyQualifiedName!~ForkOnly.' $bounded
+    $originalOther = @($results["$kind-original"] | Where-Object { $_.name -notlike '*RapidSenseServiceTest.*' })
+    $importedOther = @($results["$kind-imported"] | Where-Object { $_.name -notlike '*RapidSenseServiceTest.*' })
+    Compare-Reports $originalOther $importedOther "$kind non-completion results before and after the fixture import"
+    $env:B3_REF_REPORT = "$reportDir/edits.json"
+    $status = Invoke-B3Tests 'edits' 'FullyQualifiedName~ForkOnly.RefactorProbe' $bounded
+    if ($status) { Add-Finding "Edit validation failed on $kind" }
+    $edits = Get-Content -LiteralPath $env:B3_REF_REPORT -Raw | ConvertFrom-Json -AsHashtable
+    if ($edits.Count -ne 6 -or @($edits | Where-Object { $_.ExactMatch }).Count -lt 4) { Add-Finding "Unexpected edit coverage for $kind" }
+    foreach ($row in $edits) {
+        Write-Result "$kind $($row.Name) — $($row.Outcome), exact expected text $($row.ExactMatch), $($row.Diagnostics.Count) parse errors. $($row.Findings -join ', ')"
+        Write-Host ($row | ConvertTo-Json -Depth 24 -Compress)
+    }
+    $results["$kind-edits"] = $edits
+}
+
+function Test-Discovery {
+    dotnet build $test -c Release --no-restore --verbosity quiet $targets '-p:B3Probe=DiscoveryProbe'
+    foreach ($scope in 'ambient','bounded') {
+        $env:B3_DISCOVERY_REPORT = "$reportDir/$scope.json"
+        $path = if ($scope -eq 'ambient') { $ambient } else { $bounded }
+        $status = Invoke-B3Tests $scope 'FullyQualifiedName~ForkOnly.DiscoveryProbe' $path
+        $data = Get-Content -LiteralPath $env:B3_DISCOVERY_REPORT -Raw | ConvertFrom-Json -AsHashtable
+        Write-Host ($data | ConvertTo-Json -Depth 12)
+        Write-Result "$kind $scope — SMA $($data.smaVersion), $($data.assemblyCount) assemblies, cmdlet $($data.cmdlet), command $($data.command), parameter $($data.parameter), type $($data.type)."
+        if (!$data.cmdlet -or !$data.command -or !$data.parameter -or !$data.smaVersion.StartsWith("$env:B3_EXPECTED_SDK.")) {
+            Add-Finding "$kind $scope incorrect SDK, module or completion result"
+        }
+        if ($status -or !$data.success -or !$data.type) {
+            if ($scope -eq 'ambient' -and $kind -eq 'control' -and $data.pssnapin -and $data.stage -eq 'types') {
+                Write-Result "Control only — ambient type discovery failed with the previously observed PSSnapIn error. Inspect the recorded assembly failures."
+            } else {
+                Add-Finding "$kind $scope probe failed at $($data.stage)"
+            }
+        }
+        $results["$kind-$scope"] = $data
+    }
+}
+
+$targets = "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot\B3.targets"
+$order = if ($Mode -eq 'Discovery') { 'candidate','control' } else { 'control','candidate' }
+foreach ($kind in $order) {
+    Push-Location "$env:RUNNER_TEMP/$kind"
+    try {
+        $env:B3_EXPECTED_SDK = if ($kind -eq 'control') { '7.2.2' } else { '7.2.3' }
+        $reportDir = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/$kind-reports").FullName
+        $bounded = "$PWD\PowerShellProTools.Host.Tests\bin\Release\net6.0\runtimes\win\lib\net6.0\Modules"
+        Write-Host "$kind $(git rev-parse HEAD) dotnet $(dotnet --version)"
+        Confirm-LockedGraph $kind
+        if ($Mode -eq 'Suite') { Test-HostSuite } else { Test-Discovery }
+    } catch {
+        Add-Finding "$kind failed at $($_.InvocationInfo.PositionMessage) $($_.Exception.Message)"
+    } finally {
+        $env:PSModulePath = $ambient
+        Pop-Location
+    }
+}
+if ($Mode -eq 'Suite') {
+    foreach ($label in 'original','imported','edits') {
+        Compare-Reports $results["control-$label"] $results["candidate-$label"] "control and candidate $label records"
+    }
+    Write-Result 'This job checks SDK parity and the actual edits. Original assertion failures remain visible in the two TRX summaries.'
+} else {
+    foreach ($label in 'control-ambient','candidate-ambient','control-bounded','candidate-bounded') {
+        if (!$results[$label]) { Add-Finding "Missing $label report" }
+    }
+}
+if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }

@@ -1,0 +1,8 @@
+<Project>
+  <!-- This is imported only by an explicit runner build after the original test run. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PowerShellProTools.Host.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)$(B3Probe).cs" />
+    <Compile Remove="RapidSenseServiceTest.cs" Condition="'$(B3Fixture)' != ''" />
+    <Compile Include="$(B3Fixture)" Condition="'$(B3Fixture)' != ''" />
+  </ItemGroup>
+</Project>

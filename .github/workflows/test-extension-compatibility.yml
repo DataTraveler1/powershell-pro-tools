@@ -1,0 +1,72 @@
+name: Compare HTML edge cases and VS Code 1.46 Node runtime
+on:
+  push:
+    branches: [test/extension-compatibility]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.8.1'
+          package-manager-cache: false
+      - name: Remember Node from the VS Code 1.46.0 Electron version for bundle smoke checks
+        shell: pwsh
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare the unmodified bundles, command edits and watcher inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $versions = [ordered]@{
+            baseline='73d0c4afcf90e1678c5dee981d6c74e97bb274f1'
+            parser='141bf1891fc7666f66272826b7683ee68df10bd8'
+            bundler='25dda94ed0bd3526e22cf0391c6aa795f65c23f0'
+          }
+          $test = Join-Path $env:GITHUB_WORKSPACE '.github/tests/test-html-edge.js'
+          $reference = Join-Path $env:RUNNER_TEMP 'expected.json'
+          foreach ($which in $versions.Keys) {
+            $root = Join-Path $env:RUNNER_TEMP "check-$which"
+            git worktree add --detach $root $versions[$which]
+            Push-Location "$root/vscode/powershellprotools"
+            try {
+              npm ci --no-audit --no-fund
+              npm run compile
+              $hash = (Get-FileHash out/extension.js).Hash
+              npm run bundle -- --metafile=out/inputs.json
+              if ($hash -ne (Get-FileHash out/extension.js).Hash) { throw 'Metafile bundle changed' }
+              $inputs = (Get-Content out/inputs.json -Raw | ConvertFrom-Json -AsHashtable).inputs.Keys | Sort-Object
+              Write-Host "$which $hash $($inputs.Count) inputs"
+              if ($which -eq 'baseline') { $expected = $inputs }
+              if ($which -eq 'bundler' -and (Compare-Object $expected $inputs)) { throw 'Bundler inputs changed' }
+              if ($which -eq 'parser') {
+                $added = @(Compare-Object $expected $inputs | Where-Object SideIndicator -eq '=>')
+                if ($added.Count) { throw "Unexpected new input $added" }
+              }
+              node $test $which $reference
+              & $env:NODE12 $test $which $reference
+            } finally { Pop-Location }
+          }
+      - name: Report baseline lint and default test coverage independently
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/check-baseline/vscode/powershellprotools"
+          $PSNativeCommandUseErrorActionPreference = $false
+          npm run lint
+          $lint = $LASTEXITCODE
+          npm test
+          $test = $LASTEXITCODE
+          Write-Host "Baseline lint exit=$lint, npm test exit=$test, out/test/runTest.js exists=$(Test-Path out/test/runTest.js)"
+          exit 0

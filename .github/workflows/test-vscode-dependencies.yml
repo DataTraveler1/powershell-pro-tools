@@ -1,0 +1,75 @@
+name: Test VS Code dependencies A2
+on:
+  push:
+    branches: [test/refresh-tslint-dependencies]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  BATCH: 'A2'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+
+jobs:
+  compare:
+    name: Compare locked builds and test named pipes
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for bundle-only checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and compare upstream and patched outputs
+        run: .\.github\tests\Compare-VSCode.ps1
+
+  package:
+    name: Build the VSIX from a fresh dependency resolution
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for bundle-only checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f # v2
+      - name: Restore the Windows Forms designer dependencies
+        run: |
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore ".\$project\packages.config" -PackagesDirectory .\packages -NonInteractive -Verbosity quiet
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Run the extension build including its clean install
+        run: |
+          Import-Module .\Build\Modules\InvokeBuild\5.14.23\InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File .\vscode\vscode.build.ps1
+      - name: Inspect the actual VSIX and regenerated lockfile
+        working-directory: vscode/powershellprotools
+        run: ..\..\.github\tests\Test-Vsix.ps1

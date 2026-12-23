@@ -1,0 +1,45 @@
+param([switch]$Control)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$chain = if ($Control) { @() } else { @('axios','follow-redirects','json-rpc2','websocket-driver','websocket-extensions','faye-websocket','http-parser-js','jsonparse','es5class','better-curry','object-assign') }
+npm ls --all --json | Out-Null
+$tree = npm ls --omit=dev --all --json | Out-String
+$lock = Get-Content -LiteralPath package-lock.json -Raw
+foreach ($dep in $chain) {
+    if ($tree.Contains('"' + $dep + '"') -or $lock.Contains($dep)) { throw "Found $dep after the clean build" }
+}
+Write-Host 'Checked fresh production tree and regenerated lockfile.'
+$vsix = @(Get-ChildItem -LiteralPath kit -Filter '*.vsix' -File)
+if ($vsix.Count -ne 1) { throw "Expected one VSIX, found $($vsix.Count)" }
+$zip = [IO.Compression.ZipFile]::OpenRead($vsix[0].FullName)
+try {
+    $entries = $zip.Entries.FullName
+    if ($entries -match '(^|/)node_modules/|(^|/)package-lock\.json$|axios|follow-redirects') {
+        throw 'Unexpected dependency content in the VSIX'
+    }
+    foreach ($entry in 'extension/package.json','extension/out/extension.js','extension/Modules/PowerShellProTools.VSCode/PowerShellProTools.VSCode.dll','extension/Modules/PowerShellProTools/PowerShellToolsPro.Cmdlets.dll','extension/Modules/PowerShellProTools/FormDesigner/WinFormDesigner.exe') {
+        if ($entries -notcontains $entry) { throw "Missing $entry in the VSIX" }
+    }
+    $reader = [IO.StreamReader]::new($zip.GetEntry('extension/package.json').Open())
+    try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json -AsHashtable } finally { $reader.Dispose() }
+    if ($manifest.main -notin './out/extension.js','out/extension.js') { throw 'Unexpected extension entry point' }
+    foreach ($dep in $chain) {
+        if ($manifest.dependencies.Contains($dep)) { throw "Unexpected $dep in packaged manifest" }
+    }
+    $stream = $zip.GetEntry('extension/Modules/PowerShellProTools/FormDesigner/WinFormDesigner.exe').Open()
+    try { $designerHash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+    $binary = '../../WinFormDesigner/bin/x64/Release/WinFormDesigner.exe'
+    if (!(Test-Path -LiteralPath $binary)) { $binary = '../../WinFormDesigner/bin/Release/WinFormDesigner.exe' }
+    if ((Get-FileHash $binary).Hash -ne $designerHash) { throw 'Designer hash mismatch' }
+    Write-Host "Packaged $binary SHA256 $designerHash"
+    if (!$Control -and ($entries -match 'YamlDotNet')) { throw 'Unexpected YAML assembly' }
+    $stream = $zip.GetEntry('extension/out/extension.js').Open()
+    try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
+    if ($hash -ne (Get-FileHash -LiteralPath out/extension.js).Hash) { throw 'Packaged bundle mismatch' }
+    Write-Host "Validated $($vsix[0].Name) with $($entries.Count) entries. Packaged JS SHA256 $hash"
+} finally { $zip.Dispose() }
+node --check out/extension.js
+npm run bundle -- --metafile=out/inputs.json
+if ($hash -ne (Get-FileHash -LiteralPath out/extension.js).Hash) { throw 'Inspected bundle differs from the packaged one' }
+if (!$Control -and (Select-String -Path out/inputs.json -SimpleMatch -Pattern $chain -Quiet)) { throw 'Unexpected bundle input or external import' }
+Write-Host 'Packaged bundle matches the inspected esbuild output.'

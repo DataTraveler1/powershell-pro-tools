@@ -1,0 +1,171 @@
+name: Verify combined PowerShell Pro Tools changes
+on:
+  push:
+    branches: [test/integration-pending]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT_SHA: 3ee9cabb1119d04d6a209fcb45521d78f4950fa7
+
+jobs:
+  graph:
+    name: Recompute MSBuild dependencies and check the client
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.x
+      - name: Check product provenance and committed graph
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT_SHA HEAD -- . ':(exclude).github/tests/**' ':(exclude).github/workflows/test-integration.yml'
+          git diff --stat $env:BASE_SHA $env:PRODUCT_SHA
+          dotnet --version
+          dotnet restore PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj --locked-mode
+      - name: Reconstruct the graph from the project references
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj --force-evaluate
+          $lock = Get-Content PowerShellToolsPro.MsBuild/packages.lock.json -Raw
+          if ($lock -match 'YamlDotNet' -or $lock -notmatch 'Newtonsoft.Json') { throw 'Check combined lock' }
+          $graph = ($lock | ConvertFrom-Json -AsHashtable).dependencies.Values
+          foreach ($target in $graph) {
+            if ($target['Newtonsoft.Json'].resolved -ne '13.0.1') { throw 'Incorrect Json.NET selection' }
+          }
+          Set-Content provenance.txt -Value @($env:BASE_SHA, $env:PRODUCT_SHA, $env:GITHUB_SHA)
+          git diff --exit-code -- Common/packages.lock.json HostInjection/packages.lock.json PowerShellToolsPro.Cmdlets/packages.lock.json PowerShellToolsPro.MsBuild/packages.lock.json
+      - name: Preserve the runner result with both source revisions
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: combined-msbuild
+          retention-days: 14
+          path: |
+            provenance.txt
+            PowerShellToolsPro.MsBuild/packages.lock.json
+      - name: Check JSON behavior and proxy request
+        run: dotnet run --project .github/tests/json/JsonChecks.csproj -c Release
+
+  locked:
+    name: Compare locked extension builds
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare generated outputs and inspect both trees
+        run: ./.github/tests/Compare-VSCode.ps1
+      - name: Exercise the real service and dispatcher
+        working-directory: vscode/powershellprotools
+        run: node ../../.github/tests/test-pipe.cjs
+
+  windows:
+    name: Windows CI (${{ matrix.version }})
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [upstream, candidate]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Select product revision and record environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sha = if ('${{ matrix.version }}' -eq 'upstream') { $env:BASE_SHA } else { $env:PRODUCT_SHA }
+          git switch --detach $sha
+          git restore --source=$env:GITHUB_SHA --worktree -- .github/tests
+          git rev-parse HEAD
+          node --version
+          npm --version
+          dotnet --list-sdks
+          msbuild -version
+          nuget help | Select-Object -First 2
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) Windows image $env:ImageVersion"
+      - name: Restore the solution from scratch
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore PowerShellTools.sln --force-evaluate -v quiet
+          nuget restore PowerShellTools.sln -NonInteractive -Verbosity quiet
+          git diff --stat -- '*/packages.lock.json'
+      - name: Check resolved packages and designer references
+        if: matrix.version == 'candidate'
+        run: |
+          ./.github/tests/Test-JsonGraph.ps1
+          $files = git ls-files -- '*/packages.lock.json'
+          if (Select-String -LiteralPath $files -SimpleMatch YamlDotNet -Quiet) { throw 'Unexpected YamlDotNet reference' }
+      - name: Generate image manifests and publish Ironman
+        run: |
+          $xml = [xml](Get-Content ./Build/Common.Build.settings)
+          $version = $xml.Project.PropertyGroup[1].appveyor_build_version
+          ./PowerShellTools/prebuild.ps1 -Version $version
+          ./PowerShellTools.2022/prebuild.ps1 -Version $version
+          Push-Location IronmanPowerShellHost
+          dotnet publish -f net472 -c Release ./IronmanPowerShellHost.csproj
+      - name: Build Release Any CPU
+        run: |
+          $devenv = ./Build/vswhere.exe -latest -property productPath | Split-Path
+          msbuild PowerShellTools.sln -p:Configuration=Release -p:Platform="Any CPU" -p:DevEnvDir="$devenv" -verbosity:minimal
+      - name: Rebuild Release x64
+        run: |
+          $version = (Get-Content ./WinFormDesigner/version.txt -Raw).Trim()
+          msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$version -verbosity:minimal
+      - name: Build unsigned cmdlets
+        run: ./PowerShellToolsPro.Cmdlets/build.ps1
+      - name: Check Visual Studio packages, module and Merge-Script
+        run: |
+          if ('${{ matrix.version }}' -eq 'candidate') {
+            ./.github/tests/Test-JsonOutputs.ps1
+            ./.github/tests/Test-Cmdlets.ps1 -ModuleRoot ./PowerShellToolsPro.Cmdlets/out
+          } else {
+            ./.github/tests/Test-Module.ps1 -ModuleRoot ./PowerShellToolsPro.Cmdlets/out
+          }
+      - name: Run default VS Code build with a fresh npm install
+        run: |
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Verify packaged binaries and JavaScript
+        run: |
+          if ('${{ matrix.version }}' -eq 'candidate') {
+            ./.github/tests/Test-JsonOutputs.ps1 -VSCode
+          }
+          Push-Location vscode/powershellprotools
+          ../../.github/tests/Test-Vsix.ps1 -Control:('${{ matrix.version }}' -eq 'upstream')
+          node ../../.github/tests/test-pipe.cjs

@@ -40,7 +40,7 @@ try {
     $missing = @($rows | Where-Object { ![string]::IsNullOrWhiteSpace($_.expected) -and !$_.markdown })
     if ($rows.Count -ne 22 -or $missing.Count) { throw 'Incomplete hover records' }
     $empty = @($rows | Where-Object { [string]::IsNullOrWhiteSpace($_.markdown) }).Count
-    $message = "$Side preserved 10 useful hovers. Of 12 non-code positions, $empty returned empty Markdown. Verified all 22 responses in the bundled provider plus 12 provider-only scenarios."
+    $message = "$Side preserved 10 useful hovers. Of 12 non-code positions, $empty returned empty Markdown. Verified all 22 responses in the compiled provider plus 12 provider-only scenarios."
     Write-Host $message
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content $env:GITHUB_STEP_SUMMARY "- $message" }
 } finally { Pop-Location }

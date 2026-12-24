@@ -9,10 +9,14 @@ const [side, input] = process.argv.slice(2);
 const candidate = side === 'candidate';
 assert.ok(['control', 'candidate'].includes(side));
 const cases = JSON.parse(fs.readFileSync(input, 'utf8'));
-const bundle = esbuild.buildSync({
-    entryPoints: ['src/commands/hoverProvider.ts'], platform: 'node', target: 'node12',
-    bundle: true, write: false, format: 'cjs', external: ['vscode', '../container']
-});
+// Keep relative imports intact so the real container cannot load unrelated UI modules.
+function compile(file) {
+    return esbuild.transformSync(fs.readFileSync(file, 'utf8'), {
+        loader: 'ts', target: 'node12', format: 'cjs', sourcefile: file
+    }).code;
+}
+const types = { exports: {} };
+vm.runInNewContext(compile('src/types.ts'), { module: types, exports: types.exports });
 let provider;
 let allocations = 0;
 const vscode = {
@@ -34,10 +38,11 @@ const vscode = {
 };
 const service = {};
 const mod = { exports: {} };
-vm.runInNewContext(bundle.outputFiles[0].text, {
+vm.runInNewContext(compile('src/commands/hoverProvider.ts'), {
     module: mod, exports: mod.exports,
     require(id) {
         if (id === 'vscode') return vscode;
+        if (id === '../types') return types.exports;
         if (id === '../container') return { Container: { PowerShellService: service } };
         throw new Error('Unexpected dependency ' + id);
     }

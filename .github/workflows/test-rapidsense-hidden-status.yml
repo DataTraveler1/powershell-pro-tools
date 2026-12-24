@@ -1,0 +1,45 @@
+name: D6 RapidSense with hidden status indicator
+on:
+  push:
+    branches: [test/rapidsense-hidden-status]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: c0def033337eed47d013a0404804f9a64fb9e446
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Windows / ${{ matrix.context }} / Node 24 and 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - context: upstream
+            revision: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - context: 'PRs 194 through 207'
+            revision: af95761c2d0c2cb39f8739279d3a8f395ccbb382
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      SOURCE: ${{ matrix.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for the emitted JavaScript checks
+        run: '"NODE12=$((Get-Command node).Source)" | Add-Content -LiteralPath $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build both versions and exercise toggles and refreshes with both visibility settings
+        run: ./.github/tests/Compare-HiddenStatus.ps1

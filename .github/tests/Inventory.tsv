@@ -1,0 +1,55 @@
+1	Common/Common.csproj	Newtonsoft.Json	< 13.0.1
+1	FormDesigner/packages.config	Newtonsoft.Json	< 13.0.1
+1	HostInjection/PowerShellProTools.Common.csproj	Newtonsoft.Json	< 13.0.1
+1	packages.config	log4net	< 3.3.0
+1	packages.config	log4net	>= 1.2.11, < 3.5.0
+3	packages.config	log4net	>= 1.2.9, < 3.5.0
+3	packages.config	log4net	>= 1.2.9, < 3.6.0
+1	packages.config	log4net	>= 2.0.0, < 3.5.0
+1	PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj	Microsoft.PowerShell.SDK	>= 7.2.0-preview.1, < 7.2.3
+1	PowerShellProTools.Host/PowerShellProTools.Host.csproj	Microsoft.PowerShell.SDK	>= 7.2.0-preview.1, < 7.2.3
+1	PowershellTools.Common/PowershellTools.Common.csproj	log4net	>= 1.2.11, < 3.5.0
+3	PowershellTools.Common/PowershellTools.Common.csproj	log4net	>= 1.2.9, < 3.5.0
+3	PowershellTools.Common/PowershellTools.Common.csproj	log4net	>= 1.2.9, < 3.6.0
+1	PowershellTools.Common/PowershellTools.Common.csproj	log4net	>= 2.0.0, < 3.5.0
+1	PowerShellTools.Test/PowerShellTools.Test.csproj	Microsoft.PowerShell.SDK	>= 7.1.0-preview.1, < 7.1.7
+1	PowerShellToolsPro.Cmdlets/PowerShellToolsPro.Cmdlets.csproj	YamlDotNet	< 18.1.2
+1	PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj	Microsoft.Build.Tasks.Core	>= 15.8.166, <= 15.9.20
+1	PowerShellToolsPro.Test/PowerShellToolsPro.Test.csproj	Newtonsoft.Json	< 13.0.1
+1	PowerShellToolsPro/PowerShellToolsPro.csproj	log4net	>= 1.2.11, < 3.5.0
+3	PowerShellToolsPro/PowerShellToolsPro.csproj	log4net	>= 1.2.9, < 3.5.0
+3	PowerShellToolsPro/PowerShellToolsPro.csproj	log4net	>= 1.2.9, < 3.6.0
+1	PowerShellToolsPro/PowerShellToolsPro.csproj	log4net	>= 2.0.0, < 3.5.0
+1	vscode/powershellprotools/package-lock.json	axios	< 0.30.0
+2	vscode/powershellprotools/package-lock.json	axios	< 0.31.0
+1	vscode/powershellprotools/package-lock.json	axios	< 0.33.0
+1	vscode/powershellprotools/package-lock.json	axios	<= 0.30.2
+10	vscode/powershellprotools/package-lock.json	axios	<= 0.31.0
+5	vscode/powershellprotools/package-lock.json	axios	<= 0.31.1
+1	vscode/powershellprotools/package-lock.json	axios	>= 0.19.0, < 0.31.1
+1	vscode/powershellprotools/package-lock.json	axios	>= 0.8.0, < 0.33.0
+1	vscode/powershellprotools/package-lock.json	axios	>= 0.8.1, < 0.28.0
+1	vscode/powershellprotools/package-lock.json	brace-expansion	< 1.1.16
+1	vscode/powershellprotools/package-lock.json	brace-expansion	< 1.1.21
+1	vscode/powershellprotools/package-lock.json	css-what	>= 2.0.0, < 8.1.0
+1	vscode/powershellprotools/package-lock.json	esbuild	<= 0.24.2
+2	vscode/powershellprotools/package-lock.json	extract-zip	<= 2.0.1
+1	vscode/powershellprotools/package-lock.json	follow-redirects	<= 1.15.11
+1	vscode/powershellprotools/package-lock.json	js-yaml	< 3.15.0
+1	vscode/powershellprotools/package-lock.json	js-yaml	>= 3.0.0, < 3.15.0
+1	vscode/powershellprotools/package-lock.json	js-yaml	>= 3.0.0, < 3.15.1
+1	vscode/powershellprotools/package-lock.json	js-yaml	>= 3.0.0, < 3.15.2
+1	vscode/powershellprotools/package-lock.json	lodash	>= 4.0.0, <= 4.17.22
+1	vscode/powershellprotools/package-lock.json	lodash	>= 4.0.0, <= 4.17.23
+1	vscode/powershellprotools/package-lock.json	minimatch	< 3.1.3
+1	vscode/powershellprotools/package-lock.json	moment	>= 2.29.2, < 2.31.0
+1	vscode/powershellprotools/package-lock.json	node-fetch	< 2.6.7
+1	vscode/powershellprotools/package-lock.json	nth-check	< 2.0.1
+1	vscode/powershellprotools/package-lock.json	semver	>= 6.0.0, < 6.3.2
+1	vscode/powershellprotools/package-lock.json	uuid	< 11.1.1
+3	vscode/powershellprotools/package-lock.json	websocket-driver	< 0.8.0
+2	vscode/powershellprotools/package-lock.json	websocket-driver	< 0.8.1
+1	vscode/powershellprotools/package-lock.json	websocket-driver	< 0.8.2
+2	vscode/powershellprotools/package-lock.json	websocket-driver	< 0.8.3
+1	WinFormDesigner/packages.config	System.Net.Http	< 4.3.4
+1	WinFormDesigner/packages.config	System.Text.RegularExpressions	>= 4.3.0, < 4.3.1

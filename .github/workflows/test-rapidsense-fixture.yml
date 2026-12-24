@@ -1,0 +1,55 @@
+name: D1 RapidSense fixture
+on:
+  push:
+    branches: [test/rapidsense-fixture]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: c1d806071246cbf0007d0eacf3c74914018f7983
+  PHASE: 'D1'
+  EXTRA: '0'
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Windows / ${{ matrix.context }} / PowerShell SDK ${{ matrix.sdk }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - context: upstream
+            sdk: '7.2.2'
+            revision: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - context: 'PR 206'
+            sdk: '7.2.3'
+            revision: 16d8c7e7ae2e1a8bf6efc0556edef573cd2c4c01
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      SOURCE: ${{ matrix.revision }}
+      SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Compare locked Release tests and targeted behavior against a clean control
+        run: ./.github/tests/Compare-HostFix.ps1
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-comparison-${{ matrix.sdk }}
+          path: ${{ runner.temp }}/results/*.trx
+          if-no-files-found: error
+          retention-days: 10

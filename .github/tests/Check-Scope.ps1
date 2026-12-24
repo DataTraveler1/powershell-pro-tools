@@ -17,7 +17,8 @@ $cache = @{}
 function Get-DeclaredVersion($rev,$path,$name) {
     $key = "${rev}:$path"
     if (!$cache.Contains($key)) {
-        $raw = (git show $key) -join "`n"
+        # Native git emits U+FEFF as text for project files with a UTF-8 BOM.
+        $raw = ((git show $key) -join "`n").TrimStart([char]0xFEFF)
         $cache[$key] = if ($path -like '*.json') { $raw | ConvertFrom-Json -AsHashtable } else { [xml]$raw }
     }
     $doc = $cache[$key]

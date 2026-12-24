@@ -64,7 +64,9 @@ function Build-Tests {
             if (!$graph["$name/$sdk"]) { throw "$p missing $name/$sdk" }
         }
     }
-    dotnet build $project --no-restore -c Release --verbosity quiet
+    # The unrelated cmdlet packaging target generates a new tracked PSD1 with
+    # a random GUID. Keep all tracked inputs intact for the comparison.
+    dotnet build $project --no-restore -c Release --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
 }
 
 function Invoke-Check([string]$label, [string]$filter='', [string]$path=$ambient, [string]$cache="$reports/$label.cache") {
@@ -131,7 +133,7 @@ foreach ($side in 'control','candidate') {
         $results[$side] = @(Invoke-Check "$side-full")
         Confirm-Inputs
 
-        dotnet build $project -c Release --no-restore --verbosity quiet "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot/Probes.targets" '-p:Probe=DiscoveryProbe'
+        dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot/Probes.targets" '-p:Probe=DiscoveryProbe'
         $bounded = "$PWD/PowerShellProTools.Host.Tests/bin/Release/net6.0/runtimes/win/lib/net6.0/Modules"
         if (!(Test-Path $bounded)) { throw 'Missing SDK module directory' }
         $env:D4_SIDE = $side

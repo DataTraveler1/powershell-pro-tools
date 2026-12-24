@@ -1,7 +1,7 @@
 name: RapidSense file completion on Windows
 on:
   push:
-    branches: [test/undefined]
+    branches: [test/rapidsense-file-completion]
 permissions:
   contents: read
 defaults:

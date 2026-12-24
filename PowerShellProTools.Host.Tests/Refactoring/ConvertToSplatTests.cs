@@ -9,6 +9,32 @@ namespace PowerShellProTools.Host.Tests.Refactoring
 {
     public class ConvertToSplatTests
     {
+        private static void AssertSplatEdits(TextEditorState state, IEnumerable<TextEdit> result,
+            string expectedParameters, string expectedCommand)
+        {
+            var edits = result.ToArray();
+            Assert.Equal(2, edits.Length);
+            var insert = edits[0];
+            var replace = edits[1];
+
+            Assert.Equal(TextEditType.Insert, insert.Type);
+            Assert.Equal(new TextPosition(), insert.Start);
+            Assert.Null(insert.End);
+            Assert.Equal(expectedParameters, insert.Content);
+
+            Assert.Equal(TextEditType.Replace, replace.Type);
+            Assert.Equal(new TextPosition(), replace.Start);
+            Assert.Equal(new TextPosition { Character = state.Content.Length, Index = state.Content.Length }, replace.End);
+            Assert.Equal(expectedCommand, replace.Content);
+
+            // Both edits use the original offsets, so replace the command before inserting the splat.
+            var applied = new StringBuilder(state.Content)
+                .Remove(replace.Start.Index, replace.End.Index - replace.Start.Index)
+                .Insert(replace.Start.Index, replace.Content)
+                .Insert(insert.Start.Index, insert.Content);
+            Assert.Equal(expectedParameters + expectedCommand, applied.ToString());
+        }
+
         [Fact]
         public void ShouldConvertBasicCommandToSplat()
         {
@@ -35,12 +61,8 @@ namespace PowerShellProTools.Host.Tests.Refactoring
                 Type = RefactorType.ConvertToSplat
             });
 
-            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\nGet-Process @Parameters", result.First().Content);
-            Assert.Equal(TextEditType.Replace, result.First().Type);
-            Assert.Equal(0, result.Last().Start.Line);
-            Assert.Equal(0, result.Last().Start.Character);
-            Assert.Equal(0, result.Last().End.Line);
-            Assert.Equal(27, result.Last().End.Character);
+            AssertSplatEdits(textEditorState, result,
+                "$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\n", "Get-Process @Parameters");
         }
 
         [Fact]
@@ -69,12 +91,8 @@ namespace PowerShellProTools.Host.Tests.Refactoring
                 Type = RefactorType.ConvertToSplat
             });
 
-            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n\tSomething = (Get-Something)\r\n}\r\nGet-Process @Parameters", result.First().Content);
-            Assert.Equal(TextEditType.Replace, result.First().Type);
-            Assert.Equal(0, result.Last().Start.Line);
-            Assert.Equal(0, result.Last().Start.Character);
-            Assert.Equal(0, result.Last().End.Line);
-            Assert.Equal(54, result.Last().End.Character);
+            AssertSplatEdits(textEditorState, result,
+                "$Parameters = @{\r\n\tName = 'Notepad'\r\n\tSomething = (Get-Something)\r\n}\r\n", "Get-Process @Parameters");
         }
 
         [Fact]
@@ -103,12 +121,8 @@ namespace PowerShellProTools.Host.Tests.Refactoring
                 Type = RefactorType.ConvertToSplat
             });
 
-            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\nGet-Process @Parameters", result.First().Content);
-            Assert.Equal(TextEditType.Replace, result.First().Type);
-            Assert.Equal(0, result.Last().Start.Line);
-            Assert.Equal(0, result.Last().Start.Character);
-            Assert.Equal(0, result.Last().End.Line);
-            Assert.Equal(25, result.Last().End.Character);
+            AssertSplatEdits(textEditorState, result,
+                "$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\n", "Get-Process @Parameters");
         }
 
         [Fact]
@@ -176,12 +190,38 @@ namespace PowerShellProTools.Host.Tests.Refactoring
                 Type = RefactorType.ConvertToSplat
             });
 
-            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\nGet-Process @Parameters Something", result.First().Content);
-            Assert.Equal(TextEditType.Replace, result.First().Type);
-            Assert.Equal(0, result.Last().Start.Line);
-            Assert.Equal(0, result.Last().Start.Character);
-            Assert.Equal(0, result.Last().End.Line);
-            Assert.Equal(35, result.Last().End.Character);
+            var edits = result.ToArray();
+            Assert.Equal(2, edits.Length);
+            Assert.Equal(TextEditType.Insert, edits[0].Type);
+            Assert.Equal(0, edits[0].Start.Index);
+            Assert.Equal(TextEditType.Replace, edits[1].Type);
+            Assert.Equal(0, edits[1].Start.Line);
+            Assert.Equal(0, edits[1].Start.Character);
+            Assert.Equal(0, edits[1].End.Line);
+            Assert.Equal(textEditorState.Content.Length, edits[1].End.Character);
+            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n}\r\nGet-Process @Parameters Something",
+                edits[0].Content + edits[1].Content);
+        }
+
+        [Fact]
+        public void ShouldKeepPositionalArgumentsInOrderAndPreserveQuoting()
+        {
+            var result = RefactorService.Refactor(new RefactorRequest
+            {
+                EditorState = new TextEditorState
+                {
+                    Content = "Invoke-Example 'one two' -Name Test $third (Get-Date) -Verbose",
+                    FileName = "C:\\MyFile.ps1",
+                    SelectionStart = new TextPosition(),
+                    SelectionEnd = new TextPosition()
+                },
+                Properties = new List<RefactoringProperty>(),
+                Type = RefactorType.ConvertToSplat
+            }).ToArray();
+
+            Assert.Equal(2, result.Length);
+            Assert.Equal("$Parameters = @{\r\n\tName = 'Test'\r\n\tVerbose = $true\r\n}\r\n", result[0].Content);
+            Assert.Equal("Invoke-Example @Parameters 'one two' $third (Get-Date)", result[1].Content);
         }
 
         [Fact]
@@ -210,12 +250,8 @@ namespace PowerShellProTools.Host.Tests.Refactoring
                 Type = RefactorType.ConvertToSplat
             });
 
-            Assert.Equal("$Parameters = @{\r\n\tName = 'Notepad'\r\n\tConfirm = $true\r\n}\r\nGet-Process @Parameters", result.First().Content);
-            Assert.Equal(TextEditType.Replace, result.First().Type);
-            Assert.Equal(0, result.Last().Start.Line);
-            Assert.Equal(0, result.Last().Start.Character);
-            Assert.Equal(0, result.Last().End.Line);
-            Assert.Equal(40, result.Last().End.Character);
+            AssertSplatEdits(textEditorState, result,
+                "$Parameters = @{\r\n\tName = 'Notepad'\r\n\tConfirm = $true\r\n}\r\n", "Get-Process @Parameters");
         }
     }
 }

@@ -1,0 +1,109 @@
+name: Verify generated and packaged PowerShell module versions
+on:
+  push:
+    branches: [test/cmdlet-module-version]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: d995b314db32424a738cd01d5566a56c1e8bf71e
+  ALL23: c59ba60afd2cbe39b14173d4e14b1bb00ee8c559
+  COMBINED: 06faa4e7ed9c1a28db04b0624c719a8566f5790e
+
+jobs:
+  package:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    name: ${{ matrix.base }} / ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, all23]
+        side: [before, after]
+    env:
+      PAIR: ${{ matrix.base }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify source commits and original release inputs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git show -s --format=%P $env:FIX) -cne $env:BASE) { throw 'Unexpected standalone parent' }
+          if ((git show -s --format=%P $env:COMBINED) -cne "$env:ALL23 $env:FIX") { throw 'Unexpected integration parents' }
+          git diff --exit-code $env:COMBINED HEAD -- . ':!.github/workflows' ':!.github/tests'
+          git merge-base --is-ancestor $env:COMBINED HEAD
+          $hook = 'PowerShellToolsPro.Cmdlets/post-build.ps1'
+          git diff --exit-code $env:FIX $env:COMBINED -- $hook
+          git diff --exit-code $env:BASE $env:ALL23 -- $hook
+          $before, $after = if ($env:PAIR -eq 'upstream') { $env:BASE, $env:FIX } else { $env:ALL23, $env:COMBINED }
+          if ((git diff --name-only $before $after | Out-String).Trim() -cne $hook) { throw 'Unexpected product diff' }
+          $sha = if ($env:SIDE -eq 'after') { $after } else { $before }
+          git worktree add --detach "$env:RUNNER_TEMP/product" $sha
+          $reports = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/version-results"
+          Push-Location "$env:RUNNER_TEMP/product"
+          $version = (Get-Content -Raw poshtools.version.txt).Trim()
+          $manifest = Import-PowerShellDataFile ./PowerShellToolsPro.Cmdlets/PowerShellProTools.psd1
+          if ($version -cne '2026.2.1' -or $manifest.ModuleVersion -cne $version) { throw 'Unexpected starting version' }
+          if ((git rev-parse HEAD) -ne $sha) { throw 'Wrong product revision' }
+          $expected = if ($env:SIDE -eq 'after') { $version } else { '2025.2.0' }
+          "EXPECTED_VERSION=$expected" >> $env:GITHUB_ENV
+          "PRODUCT_SHA=$sha" >> $env:GITHUB_ENV
+          "REPORTS=$($reports.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Clean product $sha. Root and source manifest $version, expecting generated version $expected."
+      - name: Restore locked cmdlet dependencies and build the Release designer
+        working-directory: ${{ runner.temp }}/product
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore PowerShellToolsPro.Cmdlets/PowerShellToolsPro.Cmdlets.csproj --locked-mode --verbosity quiet
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore "$project/packages.config" -PackagesDirectory packages -NonInteractive -Verbosity quiet
+          }
+          msbuild WinFormDesigner/WinFormDesigner.csproj -p:Configuration=Release -v:minimal
+          if (!(Test-Path 'WinFormDesigner/bin/Release/WinFormDesigner.exe')) { throw 'Missing designer' }
+      - name: Build and import the standalone module
+        working-directory: ${{ runner.temp }}/product
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./PowerShellToolsPro.Cmdlets/build.ps1
+          if ($LASTEXITCODE) { throw 'Cmdlet build failed' }
+          & "$env:GITHUB_WORKSPACE/.github/tests/module-version/Check-Outputs.ps1" -Kind standalone
+      - name: Build the VS Code extension and import the module extracted from its VSIX
+        working-directory: ${{ runner.temp }}/product
+        run: |
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+          & "$env:GITHUB_WORKSPACE/.github/tests/module-version/Check-Outputs.ps1" -Kind vsix
+      - name: Check future releases and missing, blank or malformed inputs
+        if: always() && matrix.side == 'after' && env.EXPECTED_VERSION == '2026.2.1'
+        working-directory: ${{ runner.temp }}/product
+        run: '& "$env:GITHUB_WORKSPACE/.github/tests/module-version/Check-Inputs.ps1"'
+      - name: Upload version evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: module-version-${{ matrix.base }}-${{ matrix.side }}
+          path: ${{ runner.temp }}/version-results/*.json
+          retention-days: 14
+          if-no-files-found: error

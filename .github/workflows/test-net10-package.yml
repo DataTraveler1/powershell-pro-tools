@@ -46,6 +46,24 @@ jobs:
           dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/cmdlets"
       - name: Exercise the original packager and run successful outputs
         run: ./.github/tests/Test-Net10Package.ps1
+      - name: Test the two missing .NET 10 conditions on the runner only
+        working-directory: PowerShellToolsPro.Cmdlets
+        run: |
+          $path = (Resolve-Path ../PowerShellToolsPro.Packager/Compiler.cs).Path
+          $text = [IO.File]::ReadAllText($path)
+          $changes = @{
+              'config.DotNetVersion.StartsWith("net9")' = 'config.DotNetVersion.StartsWith("net9") || config.DotNetVersion.StartsWith("net10.")'
+              'dotnetversion == "net9.0"' = 'dotnetversion == "net9.0" || dotnetversion == "net10.0"'
+          }
+          foreach ($before in $changes.Keys) {
+              if ([regex]::Matches($text, [regex]::Escape($before)).Count -ne 1) { throw "Expected one $before" }
+              $text = $text.Replace($before, $changes[$before])
+          }
+          [IO.File]::WriteAllText($path, $text)
+          git diff -- ../PowerShellToolsPro.Packager/Compiler.cs
+          dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/diagnostic"
+          if ($LASTEXITCODE) { throw 'Diagnostic rebuild failed' }
+          ../.github/tests/Test-Net10Package.ps1 -Diagnostic
       - name: Save only reports, diagnostic logs and failed project XML
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

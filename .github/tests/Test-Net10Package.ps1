@@ -1,8 +1,12 @@
+param([switch]$Diagnostic)
+
 $ErrorActionPreference = 'Stop'
 $results = Join-Path $env:RUNNER_TEMP 'net10-results'
-$root = Join-Path $env:RUNNER_TEMP 'net10-fixtures'
+$variant = if ($Diagnostic) { 'diagnostic' } else { 'cmdlets' }
+$results = Join-Path $results $variant
+$root = Join-Path $env:RUNNER_TEMP "net10-fixtures-$variant"
 $null = New-Item -ItemType Directory -Path $root,$results
-$module = Import-Module "$env:RUNNER_TEMP/cmdlets/PowerShellProTools.psd1" -Force -PassThru
+$module = Import-Module "$env:RUNNER_TEMP/$variant/PowerShellProTools.psd1" -Force -PassThru
 if (!$module.ExportedCmdlets.ContainsKey('Merge-Script')) { throw 'Missing Merge-Script' }
 
 # The generated projects inherit the same SDK from their parent directory.
@@ -90,11 +94,12 @@ $cases = @(
     Test-PackageCase light10Rid 'net10.0' '7.6.7' -PortableRid -Lightweight
     Test-PackageCase desktop9 'net9.0' '7.5.0'
 )
+if ($cases.Count -ne 7) { throw 'Expected all seven results' }
 $cases | Format-Table Case, Built, Ran, Errors, FailedTarget, ExitCode, Runtime | Out-String -Width 160 | Write-Host
 $cases | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$results/comparison.json"
 $summary = @(
-    '## Windows Merge-Script investigation'
-    "Packaging SDK $sdk. Reproduction requires the expected SDK errors and successful controls."
+    "## Windows Merge-Script investigation ($variant)"
+    "Packaging SDK $sdk. The original build must expose both errors. Every diagnostic build must run."
     '| Case | Built | Ran | SDK errors | PowerShell / .NET |'
     '|---|---|---|---|---|'
     foreach ($row in $cases) {
@@ -102,13 +107,25 @@ $summary = @(
     }
 )
 $summary >> $env:GITHUB_STEP_SUMMARY
+if ($Diagnostic) {
+    $original = Get-Content -LiteralPath "$env:RUNNER_TEMP/net10-results/cmdlets/comparison.json" -Raw | ConvertFrom-Json
+    if ($cases.Count -ne 7 -or $original.Count -ne 7) { throw 'Missing cases' }
+    foreach ($row in $cases) {
+        $baseline = $original | Where-Object Case -eq $row.Case
+        if (!$row.Ran -or $row.SDK -ne $baseline.SDK) { throw "Diagnostic check failed for $($row.Case)" }
+        if ($baseline.Ran -and $baseline.Runtime -ne $row.Runtime) { throw "Runtime changed for $($row.Case)" }
+    }
+    Write-Host 'All seven executable checks passed with the two runner-only conditions.'
+    return
+}
 foreach ($row in $cases) {
-    if ($row.Case -in 'desktop10','desktop10Rid') {
+    if ($row.Case -eq 'desktop10Rid') {
         if ($row.Built -or $row.Errors -notcontains 'NETSDK1136' -or $row.FailedTarget -ne 'net10.0') {
             throw "Missing Windows target failure not established for $($row.Case)"
         }
-    } elseif ($row.Case -in 'windows10','light10') {
-        if ($row.Built -or $row.Errors -notcontains 'NETSDK1083') {
+    } elseif ($row.Case -in 'desktop10','windows10','light10') {
+        if ($row.Built -or $row.Errors -notcontains 'NETSDK1083' -or $row.FailedTarget -ne $row.Package.DotNetVersion -or
+            !(Select-String -LiteralPath "$results/$($row.Case).log" -SimpleMatch "'win7-x64'" -Quiet)) {
             throw "Legacy RID failure not established for $($row.Case)"
         }
     } elseif (!$row.Ran) { throw "Control failed for $($row.Case)" }

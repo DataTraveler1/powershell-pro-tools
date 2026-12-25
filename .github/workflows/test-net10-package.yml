@@ -1,0 +1,79 @@
+name: Verify the .NET 10 Windows packaging fix
+on:
+  push:
+    branches: [test/net10-packaging-fix]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Compare Merge-Script desktop and lightweight executables
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      SIGNING_CODE: 'false'
+      BASE: '73d0c4afcf90e1678c5dee981d6c74e97bb274f1'
+      PRODUCT: '03fbd19c0cd3c39cb5c5e8fdc45662db27fa42ec'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify product commit and prepare two clean source trees
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse 'HEAD^') -ne $env:PRODUCT -or (git rev-parse "$env:PRODUCT^") -ne $env:BASE) {
+              throw 'Unexpected product or parent commit'
+          }
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/tests/Test-Net10Package.ps1' ':!.github/workflows/test-net10-package.yml'
+          $changes = @(git diff --numstat $env:BASE $env:PRODUCT)
+          if ($changes.Count -ne 1 -or $changes[0] -notmatch '^2\s+2\s+PowerShellToolsPro\.Packager/Compiler\.cs$') {
+              throw 'Unexpected product diff'
+          }
+          git -c core.whitespace=cr-at-eol diff --check $env:BASE $env:PRODUCT
+          git diff $env:BASE $env:PRODUCT
+          git worktree add --detach "$env:RUNNER_TEMP/source-base" $env:BASE
+          git worktree add --detach "$env:RUNNER_TEMP/source-fix" $env:PRODUCT
+          dotnet --list-sdks
+          if (!(dotnet --list-sdks | Select-String '^10\.0\.\d+ ')) {
+              'INSTALL_NET10=yes' >> $env:GITHUB_ENV
+          }
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        if: env.INSTALL_NET10 == 'yes'
+        with:
+          dotnet-version: 10.0.x
+      - name: Restore and publish both unsigned cmdlet modules
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($variant in 'base','fix') {
+              $expected = if ($variant -eq 'base') { $env:BASE } else { $env:PRODUCT }
+              Push-Location "$env:RUNNER_TEMP/source-$variant/PowerShellToolsPro.Cmdlets"
+              try {
+                  if ((git rev-parse HEAD) -ne $expected -or (git status --porcelain)) { throw 'Unexpected checkout' }
+                  Write-Host "Building $variant at $expected"
+                  dotnet --version
+                  dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+                  dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/$variant"
+                  git diff --exit-code HEAD
+              } finally { Pop-Location }
+          }
+      - name: Reproduce both SDK errors and run three controls against upstream
+        run: ./.github/tests/Test-Net10Package.ps1
+      - name: Run all seven executables against the product commit
+        run: ./.github/tests/Test-Net10Package.ps1 -Candidate
+      - name: Save only reports, diagnostic logs and failed project XML
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: net10-packaging-comparison
+          path: ${{ runner.temp }}/net10-results/
+          if-no-files-found: warn
+          retention-days: 14

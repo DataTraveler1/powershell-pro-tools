@@ -1,0 +1,11 @@
+<Project>
+  <!-- Observe only the real legacy compiler inputs, with registration still enabled. -->
+  <Target Name="ReportLegacyInputs" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'PowerShellToolsPro'">
+    <Error Condition="'$(GeneratePkgDefFile)' != 'true' or '$(CreateVsixContainer)' != 'true'" Text="Legacy registration is disabled." />
+    <WriteLinesToFile File="$(C3Trace)" Lines="@(Compile->'source|%(FullPath)')" Overwrite="true" />
+    <WriteLinesToFile File="$(C3Trace)" Lines="@(ReferencePath->'reference|%(FullPath)')" />
+    <WriteLinesToFile File="$(C3Trace)" Lines="@(ReferenceCopyLocalPaths->'copy|%(FullPath)')" />
+    <WriteLinesToFile File="$(C3Trace)" Lines="@(ProjectReference->'project|%(FullPath)')" />
+    <WriteLinesToFile File="$(C3Trace)" Lines="@(EmbeddedResource->'resource|%(FullPath)')" />
+  </Target>
+</Project>

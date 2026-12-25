@@ -1,0 +1,125 @@
+name: Final legacy comparisons for PRs 194 through 216
+on:
+  push:
+    branches: [test/integration-194-216]
+    paths: ['.github/workflows/final-legacy.yml', '.github/tests/finallegacy/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  BEFORE_COMMON: c0e29919e1a7043c4f6ad77d02408ccb3bef4782
+  BEFORE_PRO: 22ff896f83b0794a0006cd964502a0852153fe20
+  PRODUCT: c59ba60afd2cbe39b14173d4e14b1bb00ee8c559
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: ${{ matrix.scope }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [Legacy, Generator, Common]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Verify the exact removal and prepare clean product worktrees
+        env:
+          SCOPE: ${{ matrix.scope }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --list-sdks
+          msbuild -version -nologo
+          (Get-Command nuget.exe).Version.ToString()
+          $PSVersionTable.PSVersion.ToString()
+          git merge-base --is-ancestor $env:BASE $env:BEFORE_COMMON
+          git merge-base --is-ancestor $env:BEFORE_COMMON $env:BEFORE_PRO
+          git merge-base --is-ancestor $env:BEFORE_PRO $env:PRODUCT
+          git merge-base --is-ancestor $env:PRODUCT HEAD
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/'
+          if ($env:SCOPE -eq 'Common') {
+              # Hold the Json.NET update constant in the staged comparison.
+              $before = $env:BEFORE_COMMON
+              $project = 'PowershellTools.Common/PowershellTools.Common.csproj'
+              $inputs = @('PowershellTools.Common','Common','Build')
+          } else {
+              $before = $env:BEFORE_PRO
+              $project = 'PowerShellToolsPro/PowerShellToolsPro.csproj'
+              $inputs = @('PowerShellToolsPro','PowerShellToolsPro.Shared','Build')
+          }
+          $after = $env:PRODUCT
+          $stats = @(git diff --numstat $before $after -- @inputs)
+          if ($stats.Count -ne 1 -or $stats[0] -cne "0`t3`t$project") { throw "Unexpected project delta $stats" }
+          git diff $before $after -- $project
+          git worktree add --detach "$env:RUNNER_TEMP/control" $before
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:PRODUCT
+          $trees = @{control=$before; candidate=$env:PRODUCT}
+          if ($env:SCOPE -ne 'Generator') {
+              git worktree add --detach "$env:RUNNER_TEMP/upstream" $env:BASE
+              $trees.upstream = $env:BASE
+          }
+          foreach ($tree in $trees.GetEnumerator()) {
+              $dir = Join-Path $env:RUNNER_TEMP $tree.Key
+              if ((git -C $dir rev-parse HEAD) -ne $tree.Value) { throw "Unexpected $dir revision" }
+              git -C $dir diff --exit-code HEAD
+              $dll = Get-FileHash -LiteralPath "$dir/ThirdParty/log4net.dll"
+              if ($dll.Hash -ne '4FFEECFA1564BCD632891C7E0F376669227ED177E4F34BD8FB25F493162D8C3A') { throw 'Vendored DLL changed' }
+          }
+          $original = Get-Content -Raw "$env:RUNNER_TEMP/control/$project"
+          $actual = Get-Content -Raw "$env:RUNNER_TEMP/candidate/$project"
+          $block = '(?m)^    <PackageReference Include="log4net">\r?\n      <Version>3\.3\.0</Version>\r?\n    </PackageReference>\r?\n'
+          if ([regex]::Matches($original,$block).Count -ne 1 -or ($original -creplace $block,'') -cne $actual) {
+              throw "Unexpected change to $project"
+          }
+          "Comparing $before against integrated $env:PRODUCT for $project." | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Compare authentic Pro builds including the known CreatePkgDef failure
+        if: matrix.scope == 'Legacy'
+        run: ./.github/tests/finallegacy/Compare-Legacy.ps1
+      - name: Supplemental x86 generator only, separate from the unchanged Pro project
+        if: matrix.scope == 'Generator'
+        run: ./.github/tests/finallegacy/Test-Generator.ps1
+      - name: Build the original upstream common library and exercise resources and Serilog
+        if: matrix.scope == 'Common'
+        run: |
+          Set-Location -LiteralPath "$env:RUNNER_TEMP/upstream"
+          & "$env:GITHUB_WORKSPACE/.github/tests/finallegacy/Test-LegacyCommon.ps1" -Label upstream
+      - name: Build the pre-203 common library and exercise resources and Serilog
+        if: matrix.scope == 'Common'
+        run: |
+          Set-Location -LiteralPath "$env:RUNNER_TEMP/control"
+          & "$env:GITHUB_WORKSPACE/.github/tests/finallegacy/Test-LegacyCommon.ps1" -Label control
+      - name: Build the integrated common library and exercise resources and Serilog
+        if: matrix.scope == 'Common'
+        run: |
+          Set-Location -LiteralPath "$env:RUNNER_TEMP/candidate"
+          & "$env:GITHUB_WORKSPACE/.github/tests/finallegacy/Test-LegacyCommon.ps1" -Label candidate
+      - name: Compare direct common library evidence
+        if: matrix.scope == 'Common'
+        run: ./.github/tests/finallegacy/Test-LegacyCommon.ps1 -Label compare
+      - name: Verify unchanged tracked projects, manifests, source and vendored assembly
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($side in 'control','candidate','upstream') {
+              $dir = "$env:RUNNER_TEMP/$side"
+              if ($side -eq 'upstream' -and !(Test-Path -LiteralPath $dir)) { continue }
+              git -C $dir diff --exit-code HEAD -- PowerShellToolsPro PowerShellToolsPro.Shared PowershellTools.Common Common PowerShellTools.sln ThirdParty/log4net.dll
+              $dll = Get-FileHash -LiteralPath "$dir/ThirdParty/log4net.dll"
+              if ($dll.Hash -ne '4FFEECFA1564BCD632891C7E0F376669227ED177E4F34BD8FB25F493162D8C3A') { throw 'Vendored DLL changed' }
+          }

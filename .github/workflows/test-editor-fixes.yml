@@ -1,0 +1,70 @@
+name: Host and editor checks for PRs 194 through 215
+on:
+  push:
+    branches: [test/integration-194-215]
+    paths: ['.github/workflows/test-editor-fixes.yml', '.github/tests/Check-Editor.ps1', '.github/tests/*Probe*', '.github/tests/Test-HiddenStatus.cjs', '.github/tests/test-hover.cjs']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT: 61b15f30c8fcfc05c70b0b315a6fbb6959aa3071
+  SDK: '7.2.3'
+jobs:
+  check:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Windows / 22 PRs / host, file completion, IIS, status and hover
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy runtime for compatibility checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify 22 PR heads, 38 product files and host regressions
+        run: ./.github/tests/Check-Editor.ps1
+      - name: Compile VS Code and test visible and hidden toggles and hover rendering
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tests = (Resolve-Path .github/tests).Path
+          Push-Location vscode/powershellprotools
+          try {
+              npm ci --no-audit --no-fund
+              npm run compile
+              node --check out/extension.js
+              & $env:NODE12 --check out/extension.js
+              node node_modules/typescript/bin/tsc -p ./ --outDir out/rapid
+              node "$tests/Test-HiddenStatus.cjs" candidate
+              & $env:NODE12 "$tests/Test-HiddenStatus.cjs" candidate
+              node "$tests/test-hover.cjs" candidate "$env:RUNNER_TEMP/results/hover.json"
+          } finally { Pop-Location }
+          git diff --exit-code $env:PRODUCT -- '*/packages.lock.json' 'vscode/powershellprotools/package*.json' HostInjection PowerShellProTools.Host.Tests vscode/powershellprotools/src PowerShellToolsPro.Packager/Compiler.cs
+      - name: Save test results and probe evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: editor-integration
+          path: |
+            ${{ runner.temp }}/results/*.trx
+            ${{ runner.temp }}/results/*.json
+          if-no-files-found: error
+          retention-days: 10

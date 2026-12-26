@@ -1,0 +1,174 @@
+name: Verify PowerShellProTools module identity
+on:
+  push:
+    branches: [test/cmdlet-module-guid]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: 3e724b6e61577d8f0cd094353aee5456db328858
+  ALL27: 5c4c9ac6df64b46ec6b35eb2433dc0303972525e
+  COMBINED: f21170f036f0f699f2aeebcba764c651c53efef2
+  WANTED: '37287b9c-12a6-455a-a89f-a8881bd97747'
+  GALLERY: 'b19b037a-cc98-4895-8750-5be57f29616b'
+
+jobs:
+  generation:
+    name: Compare GUID generation before and after on both bases
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check product revisions
+      run: ./.github/tests/module-guid/Check-Source.ps1
+    - name: Check missing, repeated, stale, alternate and future outputs
+      run: |
+        Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+        ./.github/tests/module-guid/Test-Generator.ps1
+
+  packages:
+    name: Verify four packaged manifests and module imports (${{ matrix.variant }})
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standalone
+            version: '2025.2.0'
+          - variant: combined
+            version: '2026.2.1'
+    env:
+      EXPECTED_VERSION: ${{ matrix.version }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check and select the exact product revision
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        ./.github/tests/module-guid/Check-Source.ps1
+        $revision = if ('${{ matrix.variant }}' -eq 'combined') { $env:COMBINED } else { $env:FIX }
+        git switch --detach $revision
+        if ((git rev-parse HEAD) -cne $revision) { throw 'Wrong product revision' }
+        git restore --source=$env:GITHUB_SHA --worktree -- .github/tests/module-guid
+        Write-Host "Product revision $revision"
+    - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+
+    - name: Install .NET Core
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      with:
+        dotnet-version: 6.0.x
+
+    - name: Add msbuild to PATH
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+
+    - name: Restore
+      shell: pwsh
+      run: |
+        dotnet restore PowerShellTools.sln
+        nuget restore PowerShellTools.sln
+
+    - name: Image Manifest
+      shell: pwsh
+      run: |
+        $Xml = [Xml](Get-Content .\Build\Common.Build.settings)
+        $Version = $Xml.Project.PropertyGroup[1].appveyor_build_version
+        .\PowerShellTools\prebuild.ps1 -Version $Version
+        .\PowerShellTools.2022\prebuild.ps1 -Version $Version
+
+    - name: Build Ironman Host
+      shell: pwsh
+      run: |
+        Push-Location IronmanPowerShellHost
+        dotnet publish -f net472 -c Release .\IronmanPowerShellHost.csproj
+        Pop-Location
+
+    - name: Build Visual Studio extensions
+      shell: pwsh
+      run: |
+        $devenv = .\Build\vswhere.exe -latest -property productPath | Split-Path
+        msbuild PowerShellTools.sln -p:Configuration=Release -p:Platform="Any CPU" -p:DevEnvDir="$devenv"
+
+    - name: Inspect both Visual Studio extensions
+      run: ./.github/tests/module-guid/Check-Packages.ps1 -Kind visualstudio
+
+    - name: Build Windows Form Designer
+      shell: pwsh
+      run: |
+        $Version = Get-Content .\WinFormDesigner\version.txt -Raw
+        msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$Version
+
+    - name: Build Cmdlets
+      shell: pwsh
+      run: |
+        .\PowerShellToolsPro.Cmdlets\build.ps1
+
+    - name: Inspect the standalone module and test both imports
+      run: ./.github/tests/module-guid/Check-Packages.ps1 -Kind standalone
+
+    - name: Build VS Code extension
+      shell: pwsh
+      run: |
+        Import-Module .\Build\Modules\InvokeBuild\5.14.23\InvokeBuild.psd1 -Force
+        Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+        Invoke-Build -File .\vscode\vscode.build.ps1
+    - name: Inspect the packaged VS Code module and test both imports
+      run: ./.github/tests/module-guid/Check-Packages.ps1 -Kind vscode
+
+    - name: Upload Visual Studio extensions
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        if-no-files-found: error
+        name: ${{ matrix.variant }}-PowerShellTools.VisualStudio
+        path: bin\Release\PowerShellTools.*.vsix
+
+    - name: Upload Ironman Host
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        if-no-files-found: error
+        name: ${{ matrix.variant }}-PowerShellTools.Host
+        path: IronmanPowerShellHost\bin\Release
+
+    - name: Upload Cmdlets
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        if-no-files-found: error
+        name: ${{ matrix.variant }}-PowerShellTools.Cmdlets
+        path: PowerShellToolsPro.Cmdlets\out
+
+    - name: Upload VS Code extension
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        if-no-files-found: error
+        name: ${{ matrix.variant }}-PowerShellTools.VSCode
+        path: vscode\powershellprotools\kit\powershellprotools-*.vsix
+
+    - name: Upload Windows Form Designer
+      if: matrix.variant == 'combined'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        if-no-files-found: error
+        name: ${{ matrix.variant }}-PowerShellTools.WinFormDesigner
+        path: WinFormDesigner\bin\Release\WinFormDesigner.exe

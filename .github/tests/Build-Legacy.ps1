@@ -17,6 +17,8 @@ foreach ($project in 'PowerShellToolsPro.MsBuild','PowerShellTools','PowerShellT
     }
 }
 nuget restore PowerShellTools.sln -NonInteractive -Verbosity quiet
+Write-Host 'Tracked lock differences immediately after NuGet.exe restore on fixed revision'
+git diff --stat HEAD -- '*/packages.lock.json'
 $xml = [xml](Get-Content Build/Common.Build.settings)
 $version = $xml.Project.PropertyGroup[1].appveyor_build_version
 .\PowerShellTools\prebuild.ps1 -Version $version

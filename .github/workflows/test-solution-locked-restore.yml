@@ -44,14 +44,14 @@ jobs:
           & "$tests/Build-Legacy.ps1"
           & "$tests/Test-Tasks.ps1"
           Set-Location "$env:RUNNER_TEMP/$env:BUILD_KIND"
-          git diff --exit-code HEAD -- '*/packages.lock.json'
+          git diff --stat HEAD -- '*/packages.lock.json'
           Write-Host "VSIX dependency inventory SHA256 $((Get-FileHash "$env:RUNNER_TEMP/$env:BUILD_KIND-vsix.txt").Hash)"
       - name: Verify test project SDK content and exercise breakpoint tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & "$env:GITHUB_WORKSPACE/.github/tests/Test-Legacy.ps1"
-          Set-Location "$env:RUNNER_TEMP/$env:BUILD_KIND"
-          git diff --exit-code HEAD -- '*/packages.lock.json'
+      - name: Compare all post-build locks to original CI restores and repeat SDK locked restore
+        run: ./.github/tests/Test-WindowsLocks.ps1
       - name: Save regenerated lock, test results, task inventory and bundle
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,0 +1,131 @@
+name: Check designer release paths without publishing
+on:
+  push:
+    branches: [test/integration-194-220]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  COMBINED: 5c4c9ac6df64b46ec6b35eb2433dc0303972525e
+  ALL26: c75046ac608eb0c8c5bd529e9711c09d62b024c9
+  FIX: c5ead93097d8b6767e3e31857163294ef76484ba
+
+jobs:
+  inputs:
+    name: Check path selection and invalid inputs
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Verify scope, transfer expressions and artifact selection
+      run: ./.github/tests/publish-paths/Source.ps1
+    - name: Check missing files, blank version and alternate release
+      run: ./.github/tests/publish-paths/Cases.ps1
+
+  packages:
+    name: Build unsigned packages and verify designer downloads
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+
+    - name: Install .NET Core
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+      with:
+        dotnet-version: 6.0.x
+
+    - name: Add msbuild to PATH
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+
+    - name: Restore
+      shell: pwsh
+      run: |
+        dotnet restore PowerShellTools.sln
+        nuget restore PowerShellTools.sln
+
+    - name: Image Manifest
+      shell: pwsh
+      run: |
+        $Xml = [Xml](Get-Content .\Build\Common.Build.settings)
+        $Version = $Xml.Project.PropertyGroup[1].appveyor_build_version
+        .\PowerShellTools\prebuild.ps1 -Version $Version
+        .\PowerShellTools.2022\prebuild.ps1 -Version $Version
+
+    - name: Build Ironman Host
+      shell: pwsh
+      run: |
+        Push-Location IronmanPowerShellHost
+        dotnet publish -f net472 -c Release .\IronmanPowerShellHost.csproj
+        Pop-Location
+
+    - name: Build Visual Studio extensions
+      shell: pwsh
+      run: |
+        $devenv = .\Build\vswhere.exe -latest -property productPath | Split-Path
+        msbuild PowerShellTools.sln -p:Configuration=Release -p:Platform="Any CPU" -p:DevEnvDir="$devenv"
+
+    - name: Build Windows Form Designer
+      shell: pwsh
+      run: |
+        $Version = Get-Content .\WinFormDesigner\version.txt -Raw
+        msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$Version
+
+    - name: Build Cmdlets
+      shell: pwsh
+      run: |
+        .\PowerShellToolsPro.Cmdlets\build.ps1
+
+    - name: Build VS Code extension
+      shell: pwsh
+      run: |
+        Import-Module .\Build\Modules\InvokeBuild\5.14.23\InvokeBuild.psd1 -Force
+        Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+        Invoke-Build -File .\vscode\vscode.build.ps1
+
+    - name: Confirm original path failures and inspect real package outputs
+      run: ./.github/tests/publish-paths/Preflight.ps1
+
+    - name: Stage the five files locally on the runner
+      id: designer
+      run: ./.github/tests/publish-paths/Stage.ps1 -Transfers "$env:RUNNER_TEMP/transfers"
+
+    - name: Upload Windows Form Designer
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        retention-days: 7
+        name: PowerShellTools.WinFormDesigner
+        path: |
+          ${{ steps.designer.outputs.executable }}
+          WinFormDesigner.zip
+          ${{ steps.designer.outputs.archive }}
+        if-no-files-found: error
+
+    - name: Download the designer artifact
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: PowerShellTools.WinFormDesigner
+        path: ${{ runner.temp }}/download
+
+    - name: Verify all names, both ZIP contents, and the downloaded bytes
+      run: |
+        ./.github/tests/publish-paths/Verify.ps1 -Transfers "$env:RUNNER_TEMP/transfers" -ExpectedVersion $env:EXPECTED_VERSION -Hash $env:DESIGNER_HASH -Download "$env:RUNNER_TEMP/download"

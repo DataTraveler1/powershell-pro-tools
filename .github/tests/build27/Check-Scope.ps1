@@ -1,0 +1,109 @@
+# Compare the exact product revisions against the grouped inventory at submission time.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$range = "$env:BASE_SHA..$env:PRODUCT_SHA"
+$ids = foreach($row in Get-Content "$PSScriptRoot/PrHeads.txt") {
+    $number,$id = $row -split ' '
+    if ((git rev-parse "$id^") -ne $env:BASE_SHA) { throw "Check base for #$number" }
+    Write-Host "#$number $id"
+    $id
+}
+$actual = @(git rev-list --no-merges $range)
+if ($ids.Count -ne 27 -or (Compare-Object $ids $actual)) { throw 'Unexpected product ancestry' }
+$union = @(foreach ($id in $ids) { git diff --name-only $env:BASE_SHA $id }) | Sort-Object -Unique
+if ($union.Count -ne 41 -or (Compare-Object $union (git diff --name-only $range))) { throw 'Unexpected product paths' }
+git diff --exit-code $range -- .github ThirdParty PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj ':!.github/workflows/ci.yml' ':!.github/workflows/publish.yml'
+# Verify #216 on top of #214, then both changes to the manifest generator.
+$all22 = '61b15f30c8fcfc05c70b0b315a6fbb6959aa3071'
+$all23 = 'c59ba60afd2cbe39b14173d4e14b1bb00ee8c559'
+$all24 = '06faa4e7ed9c1a28db04b0624c719a8566f5790e'
+$all25 = '14646238e61c25300eff9d7cea3917c40b3a00aa'
+$all26 = 'c75046ac608eb0c8c5bd529e9711c09d62b024c9'
+if ((git show -s --format=%P $all23) -cne "$all22 $($ids[-5])") { throw 'Unexpected hover merge parents' }
+if ((git show -s --format=%P $all24) -cne "$all23 $($ids[-4])") { throw 'Unexpected version merge parents' }
+if ((git show -s --format=%P $all25) -cne "$all24 $($ids[-3])") { throw 'Unexpected combined parents' }
+if ((git show -s --format=%P $all26) -cne "$all25 $($ids[-2])") { throw 'Unexpected 26-PR merge parents' }
+git diff --exit-code $all25 $all26 -- . ':!.github/workflows/ci.yml'
+git diff --exit-code $ids[-2] $all26 -- .github/workflows/ci.yml
+if ((git show -s --format=%P $env:PRODUCT_SHA) -cne "$all26 $($ids[-1])") { throw 'Unexpected 27-PR merge parents' }
+git diff --exit-code $all26 $env:PRODUCT_SHA -- . ':!.github/workflows/publish.yml'
+git diff --exit-code $ids[-1] $env:PRODUCT_SHA -- .github/workflows/publish.yml
+git diff --exit-code $env:PRODUCT_SHA HEAD -- .github/workflows/ci.yml .github/workflows/publish.yml
+git diff --exit-code $all22 $all23 -- . ':!HostInjection/HoverService.cs'
+$hook = 'PowerShellToolsPro.Cmdlets/post-build.ps1'
+git diff --exit-code $all23 $all24 -- . ":!$hook"
+git diff --exit-code $ids[-4] $all24 -- $hook
+git diff --exit-code $all24 $all25 -- . ":!$hook"
+$importPatch = git diff $env:BASE_SHA $ids[-3] -- $hook | git patch-id --stable
+$importMerged = git diff $all24 $all25 -- $hook | git patch-id --stable
+if (!$importPatch -or $importPatch -cne $importMerged) { throw 'Pre-build import patch differs from #218' }
+git diff --exit-code $ids[-6] $env:PRODUCT_SHA -- PowerShellToolsPro.Packager/Compiler.cs
+$patch = git diff $env:BASE_SHA $ids[-5] -- HostInjection/HoverService.cs | git patch-id --stable
+$merged = git diff $all22 $env:PRODUCT_SHA -- HostInjection/HoverService.cs | git patch-id --stable
+if (!$patch -or $patch -cne $merged) { throw 'Hover patch differs from the submitted change' }
+$cache = @{}
+function Get-DeclaredVersion($rev,$path,$name) {
+    $key = "${rev}:$path"
+    if (!$cache.Contains($key)) {
+        # Native git emits U+FEFF as text for project files with a UTF-8 BOM.
+        $raw = ((git show $key) -join "`n").TrimStart([char]0xFEFF)
+        $cache[$key] = if ($path -like '*.json') { $raw | ConvertFrom-Json -AsHashtable } else { [xml]$raw }
+    }
+    $doc = $cache[$key]
+    if ($path -like '*.json') {
+        foreach ($item in $doc.packages.Keys) {
+            if ($item -eq "node_modules/$name" -or $item.EndsWith("/node_modules/$name")) { $doc.packages[$item].version }
+        }
+    } else {
+        foreach ($ref in $doc.SelectNodes("//*[local-name()='PackageReference' and @Include='$name' or local-name()='package' and @id='$name']")) {
+            if (!$ref.version) { throw "Missing version $name $path" }
+            [string]$ref.version
+        }
+    }
+}
+function Test-Range([string]$version, [string]$constraint) {
+    foreach ($clause in $constraint -split ', ') {
+        if ($clause -notmatch '^(>=|<|<=) (\S+)$') { throw "Unrecognized range $clause" }
+        $left = [semver]$version
+        $right = [semver]$Matches[2]
+        switch ($Matches[1]) {
+            '>=' { if ($left -lt $right) { return $false } }
+            '<'  { if ($left -ge $right) { return $false } }
+            '<=' { if ($left -gt $right) { return $false } }
+        }
+    }
+    return $true
+}
+$held = @('node-fetch','extract-zip','moment','uuid','nth-check','css-what','Microsoft.Build.Tasks.Core')
+$covered = 0
+$pending = 0
+foreach ($row in Get-Content "$PSScriptRoot/Inventory.tsv") {
+    $weight,$path,$package,$bounds = $row -split "`t"
+    $before = @(Get-DeclaredVersion $env:BASE_SHA $path $package)
+    $after = @(Get-DeclaredVersion $env:PRODUCT_SHA $path $package)
+    if (!($before | Where-Object { Test-Range $_ $bounds })) { throw "Baseline missing $path $package $bounds" }
+    $stillPresent = @($after | Where-Object { Test-Range $_ $bounds })
+    if ($package -in $held) {
+        if (!$stillPresent.Count -or (Compare-Object $before $after)) { throw "Held package changed $package" }
+        $pending += [int]$weight
+    } else {
+        if ($stillPresent.Count) { throw "Vulnerable selection remains in $path for $package $bounds" }
+        $covered += [int]$weight
+    }
+    Write-Host "$weight $path $package $bounds [$before] -> [$after]"
+}
+if ($pending -ne 8 -or $covered -ne 78) { throw "Unexpected counts $covered / $pending" }
+# The 86-alert inventory predates the two additional Axios records, one per file.
+$pkg = 'vscode/powershellprotools/package.json'
+$lockFile = 'vscode/powershellprotools/package-lock.json'
+$prior = ((git show "$($env:BASE_SHA):$pkg" | Out-String).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable)
+if ($prior.dependencies.axios -ne '^0.21.1' -or (Get-DeclaredVersion $env:BASE_SHA $lockFile 'axios') -ne '0.21.4') {
+    throw 'Unexpected original Axios versions'
+}
+foreach ($file in $pkg, $lockFile) {
+    $content = git show "$($env:PRODUCT_SHA):$file" | Out-String
+    if ($content -match 'axios|follow-redirects') { throw "Unexpected dependency retained in $file" }
+}
+$note = "All 27 PR heads and 41 paths matched. The combined manifests cleared $covered of the original 86 flagged ranges. Both additional Axios entries were removed, covering 80 of 88 recorded alerts. $pending remain on hold."
+Write-Host $note
+$note >> $env:GITHUB_STEP_SUMMARY

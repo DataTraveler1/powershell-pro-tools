@@ -1,0 +1,119 @@
+name: Member hovers with a partially loaded IIS provider
+on:
+  push:
+    branches: [test/integration-194-220]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  ALL22: 61b15f30c8fcfc05c70b0b315a6fbb6959aa3071
+  FIX: 6876485c8b6616f7fbc8c85b17eb008283a82721
+  ALL23: c59ba60afd2cbe39b14173d4e14b1bb00ee8c559
+  VERSION_FIX: d995b314db32424a738cd01d5566a56c1e8bf71e
+  ALL24: 06faa4e7ed9c1a28db04b0624c719a8566f5790e
+  IMPORT_FIX: 217330c5c8aea49fab527637d01fe67619b499ed
+  ALL25: 14646238e61c25300eff9d7cea3917c40b3a00aa
+  DESIGNER_FIX: e43392eb2f59af522343a02f57d038338f184002
+  ALL26: c75046ac608eb0c8c5bd529e9711c09d62b024c9
+  PUBLISH_FIX: c5ead93097d8b6767e3e31857163294ef76484ba
+  COMBINED: 5c4c9ac6df64b46ec6b35eb2433dc0303972525e
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Compare IIS member hovers across 22 and 27 PRs
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [integrated]
+    env:
+      PAIR: ${{ matrix.pair }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify exact parent commits and isolate both product trees
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git show -s --format=%P $env:FIX) -cne $env:BASE) { throw 'Unexpected #216 parent' }
+          if ((git show -s --format=%P $env:VERSION_FIX) -cne $env:BASE) { throw 'Unexpected #217 parent' }
+          if ((git show -s --format=%P $env:IMPORT_FIX) -cne $env:BASE) { throw 'Unexpected #218 parent' }
+          if ((git show -s --format=%P $env:ALL23) -cne "$env:ALL22 $env:FIX") { throw 'Unexpected 23-PR merge parents' }
+          if ((git show -s --format=%P $env:ALL24) -cne "$env:ALL23 $env:VERSION_FIX") { throw 'Unexpected 24-PR merge parents' }
+          if ((git show -s --format=%P $env:ALL25) -cne "$env:ALL24 $env:IMPORT_FIX") { throw 'Unexpected 25-PR merge parents' }
+          if ((git show -s --format=%P $env:DESIGNER_FIX) -cne $env:BASE) { throw 'Unexpected #219 parent' }
+          if ((git show -s --format=%P $env:ALL26) -cne "$env:ALL25 $env:DESIGNER_FIX") { throw 'Unexpected 26-PR merge parents' }
+          git diff --exit-code $env:ALL25 $env:ALL26 -- . ':!.github/workflows/ci.yml'
+          git diff --exit-code $env:DESIGNER_FIX $env:ALL26 -- .github/workflows/ci.yml
+          if ((git show -s --format=%P $env:PUBLISH_FIX) -cne $env:BASE) { throw 'Unexpected #220 parent' }
+          if ((git show -s --format=%P $env:COMBINED) -cne "$env:ALL26 $env:PUBLISH_FIX") { throw 'Unexpected 27-PR merge parents' }
+          git diff --exit-code $env:ALL26 $env:COMBINED -- . ':!.github/workflows/publish.yml'
+          git diff --exit-code $env:PUBLISH_FIX $env:COMBINED -- .github/workflows/publish.yml
+          git merge-base --is-ancestor $env:COMBINED HEAD
+          git diff --exit-code $env:COMBINED HEAD -- . ':!.github/tests' ':!.github/workflows'
+          $hook = 'PowerShellToolsPro.Cmdlets/post-build.ps1'
+          if ((git diff --name-only $env:ALL23 $env:ALL24 | Out-String).Trim() -cne $hook) {
+              throw 'Unexpected module version diff'
+          }
+          git diff --exit-code $env:VERSION_FIX $env:ALL24 -- $hook
+          if ((git diff --name-only $env:ALL24 $env:ALL25 | Out-String).Trim() -cne $hook) {
+              throw 'Unexpected pre-build import diff'
+          }
+          $importPatch = git diff $env:BASE $env:IMPORT_FIX -- $hook | git patch-id --stable
+          $importMerged = git diff $env:ALL24 $env:ALL25 -- $hook | git patch-id --stable
+          if (!$importPatch -or $importPatch -cne $importMerged) { throw 'Import patch differs from #218' }
+          if ((git diff --name-only $env:ALL22 $env:ALL25 -- . ':!PowerShellToolsPro.Cmdlets/post-build.ps1' | Out-String).Trim() -cne 'HostInjection/HoverService.cs') {
+              throw 'Unexpected hover diff'
+          }
+          $patch = git diff $env:BASE $env:FIX -- HostInjection/HoverService.cs | git patch-id --stable
+          $merged = git diff $env:ALL22 $env:COMBINED -- HostInjection/HoverService.cs | git patch-id --stable
+          if (!$patch -or $patch -cne $merged) { throw 'Hover patch differs from #216' }
+          git worktree add --detach "$env:RUNNER_TEMP/control" $env:ALL22
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:COMBINED
+      - name: Compare the host suite, member hovers, RapidSense and existing hover behavior
+        run: ./.github/tests/member/Check-Members.ps1
+      - name: Exercise the TypeScript hover provider with the captured host responses
+        working-directory: ${{ runner.temp }}/candidate/vscode/powershellprotools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $mode = if ($env:PAIR -eq 'integrated') { 'candidate' } else { 'control' }
+          $reports = "$env:RUNNER_TEMP/hover-reports"
+          npm ci --no-audit --no-fund
+          node "$env:GITHUB_WORKSPACE/.github/tests/member/test-hover.cjs" $mode "$reports/candidate-hover.json" "$reports/candidate-member.json"
+      - name: Verify the tracked inputs stayed unchanged
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($side in 'control','candidate') {
+              git -C "$env:RUNNER_TEMP/$side" diff --exit-code HEAD -- PowerShellProTools.Host PowerShellProTools.Host.Tests HostInjection '*/packages.lock.json' 'vscode/powershellprotools/package*.json'
+          }
+      - name: Save test results and before and after hover data
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: member-hover-${{ matrix.pair }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/hover-reports/*.trx
+            ${{ runner.temp }}/hover-reports/*.json

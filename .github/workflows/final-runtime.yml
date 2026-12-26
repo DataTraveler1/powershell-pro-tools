@@ -1,0 +1,79 @@
+name: Compare MSBuild tasks, breakpoint tests and solution locks
+on:
+  push:
+    branches: [test/integration-194-218]
+    paths: ['.github/workflows/final-runtime.yml', '.github/tests/*Legacy*', '.github/tests/*Tasks*', '.github/tests/FinalLock.ps1']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT: 14646238e61c25300eff9d7cea3917c40b3a00aa
+jobs:
+  exercises:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [tasks, solution-lock]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Check out upstream and the combined product tree
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/'
+          git worktree add --detach "$env:RUNNER_TEMP/control" $env:BASE
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:PRODUCT
+          dotnet --list-sdks
+          msbuild -version
+      - name: Compare unmodified locked restores and isolate the known project key mismatch
+        if: matrix.suite == 'solution-lock'
+        run: ./.github/tests/FinalLock.ps1
+      - name: Build both Release solutions and compare runtime behavior
+        if: matrix.suite == 'tasks'
+        run: |
+          $tests = "$env:GITHUB_WORKSPACE/.github/tests"
+          foreach ($side in 'control','candidate') {
+            Write-Host "::group::$side Release build, MSBuild tasks and legacy tests"
+            $env:BUILD_KIND = $side
+            & "$tests/Build-Legacy.ps1"
+            & "$tests/Test-Tasks.ps1"
+            & "$tests/Test-Legacy.ps1"
+            Write-Host '::endgroup::'
+          }
+          Set-Location $env:RUNNER_TEMP
+          if ((Get-Content control-vsix.txt -Raw) -cne (Get-Content candidate-vsix.txt -Raw)) {
+            throw 'VSIX task dependency inventories differ'
+          }
+          if ((Get-FileHash control/fixture/out/entry.ps1).Hash -ne (Get-FileHash candidate/fixture/out/entry.ps1).Hash) {
+            throw 'MSBuild task bundle output differs'
+          }
+          'Both builds retained Tasks.Core 15.9.20, executed both tasks and produced identical bundles. Each matched all 168 SDK content files and passed 15 selected VSTest methods and 16 overlapping breakpoint methods.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Save legacy breakpoint reports, VSIX task inventories and observed bundle output
+        if: always() && matrix.suite == 'tasks'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: combined-breakpoint-and-task-results
+          path: |
+            ${{ runner.temp }}/control/results/legacy.trx
+            ${{ runner.temp }}/candidate/results/legacy.trx
+            ${{ runner.temp }}/control-vsix.txt
+            ${{ runner.temp }}/candidate-vsix.txt
+            ${{ runner.temp }}/control/fixture/out/entry.ps1
+            ${{ runner.temp }}/candidate/fixture/out/entry.ps1
+          if-no-files-found: warn
+          retention-days: 14

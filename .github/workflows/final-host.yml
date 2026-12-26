@@ -1,0 +1,81 @@
+name: Final host comparison for PRs 194 through 218
+on:
+  push:
+    branches: [test/integration-194-218]
+    paths: ['.github/workflows/final-host.yml', '.github/tests/host/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  CANDIDATE: 14646238e61c25300eff9d7cea3917c40b3a00aa
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [Suite, PublishedHost]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Verify the two clean product trees
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet --list-sdks
+          dotnet --list-runtimes
+          msbuild -version
+          (Get-Command nuget.exe).Version.ToString()
+          git merge-base --is-ancestor $env:BASE $env:CANDIDATE
+          git merge-base --is-ancestor $env:CANDIDATE HEAD
+          git diff --exit-code $env:CANDIDATE HEAD -- . ':!.github/'
+          git diff --stat $env:BASE $env:CANDIDATE
+          git worktree add --detach "$env:RUNNER_TEMP/control" $env:BASE
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:CANDIDATE
+          $trees = @{ control = $env:BASE; candidate = $env:CANDIDATE }
+          foreach ($rev in $trees.GetEnumerator()) {
+              $actual = git -C "$env:RUNNER_TEMP/$($rev.Key)" rev-parse HEAD
+              if ($actual -cne $rev.Value) { throw "Unexpected commit $actual for $($rev.Key)" }
+              Write-Host "$($rev.Key) $actual"
+          }
+      - name: Compare all host tests and exercise member hovers after IIS discovery
+        if: matrix.check == 'Suite'
+        run: ./.github/tests/host/Compare-Suite.ps1
+      - name: Check the published hosts on Windows
+        if: matrix.check == 'PublishedHost'
+        run: ./.github/tests/host/Test-PublishedHost.ps1
+      - name: Verify the tracked inputs stayed unchanged
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($kind in 'control','candidate') {
+              git -C "$env:RUNNER_TEMP/$kind" diff --exit-code HEAD -- PowerShellProTools.Host PowerShellProTools.Host.Tests HostInjection '*/packages.lock.json'
+          }
+      - name: Save paired host results
+        if: always() && matrix.check == 'Suite'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-before-and-after
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/host-reports/*.trx
+            ${{ runner.temp }}/host-reports/*.json

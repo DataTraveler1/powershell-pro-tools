@@ -1,0 +1,10 @@
+<Project DefaultTargets="Exercise" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <UsingTask AssemblyFile="$(TaskAssembly)" TaskName="PowerShellTools.MSBuild.RunPowerShellCommand" />
+  <UsingTask AssemblyFile="$(TaskAssembly)" TaskName="PowerShellToolsPro.MsBuild.PowerShellPackageTask" />
+  <Target Name="Exercise">
+    <RunPowerShellCommand Command="[IO.File]::WriteAllText('$(Fixture)\marker.txt','task-marker')" />
+    <Error Condition="!Exists('$(Fixture)\marker.txt')" Text="Command did not produce the marker" />
+    <PowerShellPackageTask PackageEntryPoint="$(Fixture)\entry.ps1" OutputDirectory="$(Fixture)\out" Bundle="true" PackageAsExecutable="false" />
+    <Error Condition="!Exists('$(Fixture)\out\entry.ps1')" Text="Bundle missing" />
+  </Target>
+</Project>

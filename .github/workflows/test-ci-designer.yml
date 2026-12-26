@@ -1,0 +1,167 @@
+name: Verify the standalone designer from the unsigned CI build
+on:
+  push:
+    branches: [test/ci-designer-artifact, test/integration-designer-artifact]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      SIGNING_CODE: ''
+      BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+      COMBINED: 14646238e61c25300eff9d7cea3917c40b3a00aa
+      FIX: e43392eb2f59af522343a02f57d038338f184002
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - uses: nuget/setup-nuget@v1
+
+    - name: Install .NET Core
+      uses: actions/setup-dotnet@v3
+      with:
+        dotnet-version: 6.0.x
+
+    - name: Add msbuild to PATH
+      uses: microsoft/setup-msbuild@v1.1
+
+    - name: Restore
+      shell: pwsh
+      run: |
+        dotnet restore PowerShellTools.sln
+        nuget restore PowerShellTools.sln
+
+    - name: Image Manifest
+      shell: pwsh
+      run: |
+        $Xml = [Xml](Get-Content .\Build\Common.Build.settings)
+        $Version = $Xml.Project.PropertyGroup[1].appveyor_build_version
+        .\PowerShellTools\prebuild.ps1 -Version $Version
+        .\PowerShellTools.2022\prebuild.ps1 -Version $Version
+
+    - name: Build Ironman Host
+      shell: pwsh
+      run: |
+        Push-Location IronmanPowerShellHost
+        dotnet publish -f net472 -c Release .\IronmanPowerShellHost.csproj
+        Pop-Location
+
+    - name: Build Visual Studio extensions
+      shell: pwsh
+      run: |
+        $devenv = .\Build\vswhere.exe -latest -property productPath | Split-Path
+        msbuild PowerShellTools.sln -p:Configuration=Release -p:Platform="Any CPU" -p:DevEnvDir="$devenv"
+
+    - name: Build Windows Form Designer
+      shell: pwsh
+      run: |
+        $Version = Get-Content .\WinFormDesigner\version.txt -Raw
+        msbuild PowerShellTools.sln -t:rebuild -p:Configuration=Release -p:Platform=x64 -p:Version=$Version
+
+    - name: Build Cmdlets
+      shell: pwsh
+      run: |
+        .\PowerShellToolsPro.Cmdlets\build.ps1
+
+    - name: Build VS Code extension
+      shell: pwsh
+      run: |
+        Import-Module .\Build\Modules\InvokeBuild\5.14.23\InvokeBuild.psd1 -Force
+        Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+        Invoke-Build -File .\vscode\vscode.build.ps1
+
+    - name: Upload Visual Studio extensions
+      uses: actions/upload-artifact@v4
+      with:
+        retention-days: 7
+        name: PowerShellTools.VisualStudio
+        path: bin\Release\PowerShellTools.*.vsix
+
+    - name: Upload Ironman Host
+      uses: actions/upload-artifact@v4
+      with:
+        retention-days: 7
+        name: PowerShellTools.Host
+        path: IronmanPowerShellHost\bin\Release
+
+    - name: Upload Cmdlets
+      uses: actions/upload-artifact@v4
+      with:
+        retention-days: 7
+        name: PowerShellTools.Cmdlets
+        path: PowerShellToolsPro.Cmdlets\out
+
+    - name: Upload VS Code extension
+      uses: actions/upload-artifact@v4
+      with:
+        retention-days: 7
+        name: PowerShellTools.VSCode
+        path: vscode\powershellprotools\kit\powershellprotools-*.vsix
+
+    - name: Upload Windows Form Designer
+      uses: actions/upload-artifact@v4
+      with:
+        retention-days: 7
+        name: PowerShellTools.WinFormDesigner
+        path: WinFormDesigner\bin\Release\WinFormDesigner.exe
+        if-no-files-found: error
+
+    - name: Download the five CI artifacts to a clean directory
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        path: ${{ runner.temp }}/artifacts
+
+    - name: Check the product change and compare all three uploaded designer copies
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        $base = if ($env:GITHUB_REF_NAME -eq 'test/ci-designer-artifact') { $env:BASE } else { $env:COMBINED }
+        git merge-base --is-ancestor $env:FIX HEAD
+        git merge-base --is-ancestor $base HEAD
+        git diff --exit-code $base HEAD -- . ':!.github/workflows/ci.yml' ':!.github/workflows/test-ci-designer.yml'
+        git diff --exit-code $env:FIX HEAD -- .github/workflows/ci.yml
+        $ci = git show HEAD:.github/workflows/ci.yml | Out-String
+        $probe = git show HEAD:.github/workflows/test-ci-designer.yml | Out-String
+        $uploads = $ci.Substring($ci.IndexOf('    - name: Upload Visual Studio extensions')).TrimEnd()
+        if (!$probe.Replace("`r", '').Replace("        retention-days: 7`n", '').Contains($uploads.Replace("`r", ''))) {
+          throw 'Artifact steps differ from CI'
+        }
+        $old = (git show "${base}:.github/workflows/ci.yml" | Select-Object -Last 1).Trim() -replace '^path: ', ''
+        if ($old -cne 'WinFormDesigner\bin\x64\Release\*.exe' -or (Test-Path -Path $old)) { throw "Check previous path $old" }
+        Write-Host "Base $base plus $env:FIX. Previous path $old matched zero files."
+
+        $root = "$env:RUNNER_TEMP/artifacts"
+        $expected = 'Cmdlets','Host','VisualStudio','VSCode','WinFormDesigner' | ForEach-Object { "PowerShellTools.$_" }
+        $actual = @(Get-ChildItem -LiteralPath $root -Directory | ForEach-Object Name)
+        if (Compare-Object $expected $actual -CaseSensitive) { throw "Unexpected artifacts $actual" }
+        Write-Host "Downloaded $actual"
+        $standalone = @(Get-ChildItem -LiteralPath "$root/PowerShellTools.WinFormDesigner" -Force)
+        if ($standalone.Count -ne 1 -or $standalone[0].PSIsContainer -or $standalone[0].Name -cne 'WinFormDesigner.exe' -or !$standalone[0].Length) {
+          throw 'Expected exactly one non-empty WinFormDesigner.exe at the artifact root'
+        }
+        $vsix = @(Get-ChildItem -LiteralPath "$root/PowerShellTools.VSCode" -Filter '*.vsix' -File)
+        if ($vsix.Count -ne 1) { throw 'Expected a single VS Code VSIX' }
+        $archive = [IO.Compression.ZipFile]::OpenRead($vsix[0].FullName)
+        try {
+          $entries = @($archive.Entries | Where-Object FullName -CEQ 'extension/Modules/PowerShellProTools/FormDesigner/WinFormDesigner.exe')
+          if ($entries.Count -ne 1) { throw 'Expected one designer in the VSIX' }
+          $stream = $entries[0].Open()
+          try { $extension = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+        } finally { $archive.Dispose() }
+        $built = (Get-FileHash -LiteralPath 'WinFormDesigner/bin/Release/WinFormDesigner.exe').Hash
+        $cmdlets = (Get-FileHash -LiteralPath "$root/PowerShellTools.Cmdlets/FormDesigner/WinFormDesigner.exe").Hash
+        $designer = (Get-FileHash -LiteralPath $standalone[0].FullName).Hash
+        if ($built -cne $designer -or $cmdlets -cne $designer -or $extension -cne $designer) { throw 'Designer hashes differ' }
+        $result = "All five artifacts verified. WinFormDesigner.exe ($($standalone[0].Length) bytes) matches the build and both downloaded packages. SHA256 $designer"
+        Write-Host $result
+        $result >> $env:GITHUB_STEP_SUMMARY

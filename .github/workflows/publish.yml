@@ -123,6 +123,7 @@ jobs:
       id: designer
       shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true
         $VersionFile = '.\WinFormDesigner\version.txt'
         $Version = (Get-Content -LiteralPath $VersionFile -Raw -ErrorAction Stop).Trim()
         if (-not $Version) { throw "Missing designer version in $VersionFile" }

@@ -1,0 +1,73 @@
+name: Custom tree refresh and invocation
+on:
+  push:
+    branches: [test/custom-tree91-observe]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  verify:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: upstream
+            source: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+            host: original
+            client: original
+          - name: combined33
+            source: 50cb9b243beb62a6f46c9c254233919fc210e09c
+            host: original
+            client: original
+    name: Custom views on ${{ matrix.name }}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      SIGNING_CODE: 'false'
+      SOURCE: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Isolate the tracked product revision
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:SOURCE
+          if ((git -C "$env:RUNNER_TEMP/product" rev-parse HEAD) -cne $env:SOURCE) { throw 'Unexpected source' }
+      - name: Restore and build HostInjection
+        working-directory: ${{ runner.temp }}/product
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $project = 'HostInjection/PowerShellProTools.Common.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          dotnet build $project -c Release --no-restore --verbosity quiet
+      - name: Exercise the real service, cmdlets and server
+        working-directory: ${{ runner.temp }}/product
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $assembly = (Resolve-Path 'HostInjection/bin/Release/netstandard2.0/PowerShellProTools.VSCode.dll').Path
+          pwsh -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE/.github/tests/custom-tree91/Test-Host.ps1" -Assembly $assembly -Mode ${{ matrix.host }} -OutputPath "$env:RUNNER_TEMP/tree.json"
+      - name: Check labels, descriptions and tooltips in the TypeScript provider
+        if: '!cancelled()'
+        working-directory: ${{ runner.temp }}/product/vscode/powershellprotools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci --no-audit --no-fund
+          npm run compile
+          node "$env:GITHUB_WORKSPACE/.github/tests/custom-tree91/test-client.cjs" ${{ matrix.client }}
+      - name: Confirm unchanged tracked source and lockfiles
+        if: '!cancelled()'
+        working-directory: ${{ runner.temp }}/product
+        run: git diff --exit-code HEAD -- HostInjection '*/packages.lock.json' vscode/powershellprotools/package*.json

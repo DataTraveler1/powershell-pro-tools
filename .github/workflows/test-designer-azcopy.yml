@@ -1,0 +1,30 @@
+name: Check designer transfer failures without publishing
+on:
+  push:
+    branches: [test/designer-azcopy-baseline]
+
+permissions:
+  contents: read
+
+jobs:
+  transfers:
+    name: Designer transfers on ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [upstream, combined]
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check success and five independent local failures
+      shell: pwsh
+      env:
+        TREE: ${{ matrix.tree }}
+      run: |
+        & ./.github/tests/Check-DesignerTransfers.ps1 -Wrapper $PSCommandPath

@@ -1,0 +1,57 @@
+name: Reproduce module update lookup behavior
+on:
+  push:
+    branches: [test/module-version-cache-baseline]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: upstream
+            sha: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - tree: integrated
+            sha: 37189476f1bee6b613a2087dd4d75c48cb4c375b
+    name: Module tree on ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Save legacy runtime for behavior checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check original source and reproduce repeated lookups
+        env:
+          CONTROL: ${{ matrix.sha }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP original
+          git worktree add --quiet --detach $root $env:CONTROL
+          Set-Location "$root/vscode/powershellprotools"
+          if ((git rev-parse HEAD) -cne $env:CONTROL) { throw 'Unexpected source' }
+          node --version
+          npm --version
+          npm ci --no-audit --no-fund
+          npm run compile
+          $probes = "$env:GITHUB_WORKSPACE/.github/tests/module-cache"
+          node "$probes/build.cjs"
+          foreach ($runtime in 'node', $env:NODE12) {
+            & $runtime "$probes/probe.cjs" original
+          }
+          git diff --exit-code -- package.json package-lock.json src/treeView/moduleTreeView.ts

@@ -75,10 +75,25 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           Set-Location "$env:RUNNER_TEMP/array-source"
           $tests = 'PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj'
-          # The SDK restores the tracked graph. Visual Studio restore requests additional runtime identifiers.
           dotnet restore $tests --locked-mode -v quiet
-          msbuild $tests -t:Build -p:Configuration=Release -p:Platform=AnyCPU -v:minimal
           git diff --exit-code -- '*/packages.lock.json'
+          # Desktop MSBuild additionally needs four Windows runtime sections on the runner.
+          msbuild $tests -restore -t:Build -p:Configuration=Release -p:Platform=AnyCPU -v:minimal
+          $lock = 'PowerShellToolsPro.Packager.Test/packages.lock.json'
+          if ((git diff --name-only -- '*/packages.lock.json' | Out-String).Trim() -cne $lock) {
+              throw 'Unexpected restore delta'
+          }
+          $before = (git show "HEAD:$lock" | Out-String) | ConvertFrom-Json -AsHashtable
+          $after = Get-Content $lock -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($rid in 'win','win-arm64','win-x64','win-x86') {
+              $section = ".NETFramework,Version=v4.7.2/$rid"
+              if (!$after.dependencies.Contains($section)) { throw "Missing $section" }
+              $after.dependencies.Remove($section)
+          }
+          if ((ConvertTo-Json $after -Compress -Depth 100) -cne (ConvertTo-Json $before -Compress -Depth 100)) {
+              throw 'Unexpected packager test dependency change'
+          }
+          Write-Host 'Locked SDK restore passed. Desktop MSBuild added only the four expected runtime sections.'
           $ide = ./Build/vswhere.exe -latest -property productPath | Split-Path
           $runner = Join-Path $ide 'CommonExtensions/Microsoft/TestWindow/vstest.console.exe'
           $dll = 'PowerShellToolsPro.Packager.Test/bin/Release/PowerShellToolsPro.Packager.Test.dll'

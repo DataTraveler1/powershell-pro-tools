@@ -1,0 +1,51 @@
+name: Check VS Code lint and unit tests
+on:
+  push:
+    branches: [test/vscode-test-command]
+    paths: ['.github/workflows/vscode-test-command.yml', '.github/tests/vscode-checks/**']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: cd860d1f7be628f223a952b94433f844d5ec856b
+  ALL31: 30565e79586b73ea629fe466136026fb6365d416
+  COMBINED: 37189476f1bee6b613a2087dd4d75c48cb4c375b
+jobs:
+  checks:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, integrated]
+        install: [locked, fresh]
+    env:
+      SOURCE: ${{ matrix.base }}
+      INSTALL: ${{ matrix.install }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy runtime for compatibility checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare real lint diagnostics, generated API and extension bundle
+        run: ./.github/tests/vscode-checks/Compare.ps1
+      - name: Test both entry points on Node 12 and 24
+        run: ./.github/tests/vscode-checks/Run.ps1
+      - name: Check the VSIX excludes tests even immediately after npm test
+        run: ./.github/tests/vscode-checks/Package.ps1
+      - name: Prove lint and test commands detect deliberately broken fixtures
+        run: ./.github/tests/vscode-checks/Negative.ps1

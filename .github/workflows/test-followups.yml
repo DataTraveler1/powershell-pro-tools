@@ -1,0 +1,127 @@
+name: Check packaged fixes alongside PRs 194 through 226
+on:
+  push:
+    branches: [test/integration-226-followups]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+jobs:
+  host:
+    name: Check product history and 47 host tests
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Check scope and run the host suite with a locked restore
+        run: ./.github/tests/followups/Check-Host.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: host-regressions
+          path: ${{ runner.temp }}/reports/host.trx
+          if-no-files-found: error
+          retention-days: 14
+  package:
+    name: Package ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: integrated
+            sha: 50cb9b243beb62a6f46c9c254233919fc210e09c
+          - tree: together
+            sha: 17a78aefc8f6e99ec7c93c507b7c26ec85f48791
+    env:
+      TREE: ${{ matrix.tree }}
+      PRODUCT: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy bundle runtime
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - name: Check the source and restore designer prerequisites
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'source'
+          git worktree add --quiet --detach $root $env:PRODUCT
+          Set-Location $root
+          if ((git rev-parse HEAD) -cne $env:PRODUCT) { throw 'Wrong source' }
+          git merge-base --is-ancestor 50cb9b243beb62a6f46c9c254233919fc210e09c HEAD
+          git diff --stat 50cb9b243beb62a6f46c9c254233919fc210e09c HEAD
+          "PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          node --version
+          npm --version
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore "./$project/packages.config" -PackagesDirectory ./packages -NonInteractive -Verbosity quiet
+          }
+      - name: Build the unsigned extension with fresh dependencies
+        run: |
+          Set-Location $env:PACKAGE_ROOT
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Check the VSIX bundle, both Node runtimes and named pipe
+        run: ./.github/tests/maintenance/Inspect.ps1
+      - name: Check extracted cmdlets, tree views, npm test and module cache
+        run: ./.github/tests/followups/Check-Shipped.ps1
+      - name: Save inventory without shipping binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vsix-check-${{ matrix.tree }}
+          path: ${{ runner.temp }}/inventory/*.json
+          if-no-files-found: error
+          retention-days: 14
+  compare:
+    name: Compare original and updated VSIX packages
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: vsix-check-*
+          merge-multiple: true
+      - name: Compare paths, bundles, manifests, generated API and HTML
+        run: |
+          function Compare-Packages($from, $to) {
+            $a = Get-Content -Raw "$from.json" | ConvertFrom-Json
+            $b = Get-Content -Raw "$to.json" | ConvertFrom-Json
+            if ($a.Tree -cne $from -or $b.Tree -cne $to) { throw 'Unexpected sources' }
+            if (Compare-Object $a.Paths $b.Paths -CaseSensitive) { throw 'VSIX paths changed' }
+            if ($a.Source -cne '50cb9b243beb62a6f46c9c254233919fc210e09c' -or $b.Source -cne '17a78aefc8f6e99ec7c93c507b7c26ec85f48791' -or $a.Workflow -cne $env:GITHUB_SHA -or $b.Workflow -cne $env:GITHUB_SHA) { throw 'Wrong provenance' }
+            if (!$b.Bundle -or $a.Bundle -ceq $b.Bundle) { throw 'Expected changed item descriptions' }
+            foreach ($key in 'Normalized','Html','ManifestWithoutScripts','GeneratedCS','GeneratedTS') {
+              if (!$a.$key -or $a.$key -cne $b.$key) { throw "$key changed in $to" }
+            }
+            Write-Host "$from and $to match on $($a.Paths.Count) paths, JS outside the two item descriptions, both API files, HTML and manifest outside scripts."
+          }
+          Compare-Packages integrated together

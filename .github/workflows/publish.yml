@@ -122,6 +122,7 @@ jobs:
     - name: Publish Windows Form Designer
       shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true
         $Version = Get-Content .\WinFormDesigner\version.txt
         azcopy copy .\FormDesigner.Host\version.txt "https://imsreleases.blob.core.windows.net/psscriptpad?$($env:SAS)"
 

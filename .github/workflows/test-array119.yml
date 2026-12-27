@@ -74,7 +74,10 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           Set-Location "$env:RUNNER_TEMP/array-source"
-          msbuild PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj -restore -p:Configuration=Release -p:Platform=AnyCPU -p:RestoreLockedMode=true -v:minimal
+          $tests = 'PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj'
+          # The SDK restores the tracked graph. Visual Studio restore requests additional runtime identifiers.
+          dotnet restore $tests --locked-mode -v quiet
+          msbuild $tests -t:Build -p:Configuration=Release -p:Platform=AnyCPU -v:minimal
           git diff --exit-code -- '*/packages.lock.json'
           $ide = ./Build/vswhere.exe -latest -property productPath | Split-Path
           $runner = Join-Path $ide 'CommonExtensions/Microsoft/TestWindow/vstest.console.exe'

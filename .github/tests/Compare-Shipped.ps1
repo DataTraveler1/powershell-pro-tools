@@ -78,8 +78,9 @@ foreach ($kind in 'control','candidate') {
         $legacy = 'PowerShellToolsPro/PowerShellToolsPro.csproj'
         [xml]$project = Get-Content $legacy -Raw
         $logging = @($project.Project.ItemGroup.PackageReference | Where-Object Include -eq 'log4net')
-        if (($logging.Count -eq 1) -ne ($kind -eq 'control') -or ($logging.Count -and $logging[0].Version -ne '3.3.0')) {
-            throw 'Unexpected C3 declaration'
+        $expectedCount = if ($env:PAIR -eq 'upstream') { 1 } else { 0 }
+        if ($logging.Count -ne $expectedCount -or ($logging.Count -and $logging[0].Version -ne '3.3.0')) {
+            throw 'The standalone registration patch must preserve the log4net choice on each base'
         }
         if ((Get-Content PowerShellTools.sln -Raw) -match 'PowerShellToolsPro\.csproj|25DBA8EE-B7F1-4711-A8E9-1627B720CC52') {
             throw 'C3 is listed in the active solution'

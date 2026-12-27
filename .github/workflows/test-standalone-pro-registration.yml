@@ -1,0 +1,77 @@
+name: Validate standalone Pro registration and shipping extensions
+on:
+  push:
+    branches: [test/standalone-pro-registration]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: a467bc240b4891455f233bb1269bd81a90603320
+  ALL29: e524fbd8990af907679b61947e0d7fb4c364cedb
+  COMBINED: 70897be105a758ef7c600736816ffa92b7cf4d4b
+jobs:
+  windows:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, integrated]
+        suite: [standalone, shipping]
+    env:
+      PAIR: ${{ matrix.base }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Verify both revisions and create fresh worktrees
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git show -s --format=%P $env:FIX) -cne $env:BASE -or
+              (git show -s --format=%P $env:COMBINED) -cne "$env:ALL29 $env:FIX") { throw 'Unexpected product revisions' }
+          git diff --exit-code $env:COMBINED HEAD -- . ':!.github/tests' ':!.github/workflows/test-standalone-pro-registration.yml'
+          $before = if ($env:PAIR -eq 'upstream') { $env:BASE } else { $env:ALL29 }
+          $after = if ($env:PAIR -eq 'upstream') { $env:FIX } else { $env:COMBINED }
+          $project = 'PowerShellToolsPro/PowerShellToolsPro.csproj'
+          $manifest = 'PowerShellToolsPro/Manifest/source.extension.vsixmanifest'
+          $paths = @(git diff --name-only $before $after)
+          if ($paths.Count -ne 2 -or $project -notin $paths -or $manifest -notin $paths) { throw 'Unexpected patch scope' }
+          $patch = git diff $env:BASE $env:FIX | git patch-id --stable
+          $delta = git diff $before $after | git patch-id --stable
+          if (!$patch -or $delta -cne $patch) { throw 'Patch changed when integrated' }
+          git diff $before $after
+          git worktree add --detach "$env:RUNNER_TEMP/control" $before
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $after
+          if ('${{ matrix.suite }}' -eq 'standalone') {
+            git worktree add --detach "$env:RUNNER_TEMP/source-only" $before
+            git -C "$env:RUNNER_TEMP/source-only" restore "--source=$after" --worktree -- $project
+            git -C "$env:RUNNER_TEMP/source-only" diff --exit-code HEAD -- . ":!$project"
+          }
+          dotnet --version
+          msbuild -version -nologo
+      - name: Reproduce both errors, build the real fix and check registration and VSIX contents
+        if: matrix.suite == 'standalone'
+        run: ./.github/tests/Check-Standalone.ps1
+      - name: Compare both Visual Studio extensions from the main solution
+        if: matrix.suite == 'shipping'
+        run: ./.github/tests/Compare-Shipped.ps1
+      - name: Save registration, metadata and file inventories
+        if: always() && matrix.suite == 'standalone'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pro-registration-${{ matrix.base }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 14

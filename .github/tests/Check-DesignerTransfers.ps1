@@ -57,7 +57,10 @@ if not "%~1"=="copy" exit /b 91
 if not exist "%~2" exit /b 92
 if not "%~3"=="local-only?%DUMMY_TOKEN%" exit /b 93
 echo %~nx2>>calls.txt
-if /i "%~nx2"=="%FAIL_NAME%" exit /b 17
+if /i "%~nx2"=="%FAIL_NAME%" (
+    echo %~nx2>failed.txt
+    exit /b 17
+)
 exit /b 0
 '@ | Set-Content .\Transfer.cmd -Encoding ascii
         $script | Set-Content .\Step.ps1 -Encoding utf8
@@ -65,6 +68,8 @@ exit /b 0
         $exit = $LASTEXITCODE
         if ($output.Contains($env:DUMMY_TOKEN)) { throw 'A dummy destination value appeared in the output' }
         $calls = @(Get-Content .\calls.txt)
+        if ($failure -and (Get-Content .\failed.txt) -cne $env:FAIL_NAME) { throw 'Wrong failure injected' }
+        if (!$failure -and (Test-Path .\failed.txt)) { throw 'Unexpected failure injected' }
         $expectedExit = if ($failure -eq 5) { 17 } else { 0 }
         if ($exit -ne $expectedExit -or ($calls -join ',') -cne ($files -join ',')) {
             throw "Failure $failure, exit $exit, calls $calls. $output"
@@ -75,3 +80,5 @@ exit /b 0
         Pop-Location
     }
 }
+# The final child is expected to fail. Return the result of the assertions.
+exit 0

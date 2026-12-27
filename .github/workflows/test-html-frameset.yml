@@ -1,0 +1,62 @@
+name: Verify HTML frameset conversion
+on:
+  push:
+    branches: [test/html-frameset-conversion]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: 09c759c83221a56aaf1eddd6f201504d6f03adc5
+  ALL30: 70897be105a758ef7c600736816ffa92b7cf4d4b
+  COMBINED: 30565e79586b73ea629fe466136026fb6365d416
+
+jobs:
+  command:
+    name: HTML conversion and fresh VSIX on ${{ matrix.pair }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [upstream, integrated]
+    env:
+      PAIR: ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy runtime for bundle checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Reproduce missing-body errors and check both locked builds
+        run: ./.github/tests/frameset/Compare.ps1
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - name: Restore designer prerequisites in a clean checkout
+        run: |
+          Set-Location $env:PACKAGE_ROOT
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore ".\$project\packages.config" -PackagesDirectory .\packages -NonInteractive -Verbosity quiet
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Run the unsigned VS Code build with fresh dependencies
+        run: |
+          Set-Location $env:PACKAGE_ROOT
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Test the bundle extracted from the VSIX on Node 12 and 24
+        run: ./.github/tests/frameset/Packaged.ps1

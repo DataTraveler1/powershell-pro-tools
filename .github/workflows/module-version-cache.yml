@@ -1,0 +1,182 @@
+name: Check module update cache and unsigned VS Code packages
+on:
+  push:
+    branches: [test/module-version-cache]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+jobs:
+  locked:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: upstream
+            sha: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+            candidate: a7877d165d145e832951101784ead718ecbbd1fc
+          - tree: integrated
+            sha: 37189476f1bee6b613a2087dd4d75c48cb4c375b
+            candidate: 876b36bc7306d1a1b7e2ade3bc7e54d02eb37f94
+    name: Locked pair on ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Save legacy runtime for behavior checks
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compile and check both versions with locked dependencies
+        env:
+          CONTROL: ${{ matrix.sha }}
+          PRODUCT: ${{ matrix.candidate }}
+          TREE: ${{ matrix.tree }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse "$env:PRODUCT^") -cne $env:CONTROL) { throw 'Wrong base commit' }
+          foreach ($mode in 'original','candidate') {
+            $revision = if ($mode -eq 'original') { $env:CONTROL } else { $env:PRODUCT }
+            $root = Join-Path $env:RUNNER_TEMP $mode
+            git worktree add --quiet --detach $root $revision
+            Set-Location "$root/vscode/powershellprotools"
+            if ((git rev-parse HEAD) -cne $revision) { throw 'Unexpected source' }
+            npm ci --no-audit --no-fund
+            if ($env:TREE -eq 'integrated') { npm test } else { npm run compile }
+            & "$env:GITHUB_WORKSPACE/.github/tests/module-cache/Run.ps1" $mode
+            git diff --exit-code -- package.json package-lock.json src/treeView/moduleTreeView.ts
+            $api = (Get-FileHash src/generated/vscodeApiMetadata.ts,../../HostInjection/Generated/VSCodeApi.g.cs).Hash -join ' '
+            $bundle = (Get-FileHash out/extension.js).Hash
+            if ($mode -eq 'original') { $before = $api; $js = $bundle }
+            elseif ($before -cne $api -or $js -ceq $bundle) { throw 'Unexpected build delta' }
+          }
+  package:
+    name: Package ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: upstream
+            sha: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - tree: standalone
+            sha: a7877d165d145e832951101784ead718ecbbd1fc
+          - tree: integrated
+            sha: 37189476f1bee6b613a2087dd4d75c48cb4c375b
+          - tree: together
+            sha: 876b36bc7306d1a1b7e2ade3bc7e54d02eb37f94
+    env:
+      TREE: ${{ matrix.tree }}
+      PRODUCT: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy bundle runtime
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - name: Check the source and restore designer prerequisites
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'source'
+          git worktree add --quiet --detach $root $env:PRODUCT
+          Set-Location $root
+          if ((git rev-parse HEAD) -cne $env:PRODUCT) { throw 'Wrong source' }
+          $file = 'vscode/powershellprotools/src/treeView/moduleTreeView.ts'
+          if ($env:TREE -in 'standalone','together') {
+            $diff = @(git diff --name-only HEAD^ HEAD)
+            if ($diff.Count -ne 1 -or $diff[0] -cne $file) { throw 'Unexpected product delta' }
+            git diff --exit-code a7877d165d145e832951101784ead718ecbbd1fc HEAD -- $file
+          } else {
+            git diff --exit-code $env:BASE_SHA HEAD -- $file
+          }
+          "PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          node --version
+          npm --version
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore "./$project/packages.config" -PackagesDirectory ./packages -NonInteractive -Verbosity quiet
+          }
+      - name: Build the unsigned extension with fresh dependencies
+        run: |
+          Set-Location $env:PACKAGE_ROOT
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Check the VSIX bundle, both Node runtimes and named pipe
+        run: ./.github/tests/maintenance/Inspect.ps1
+      - name: Run npm test with dependencies from the actual package build
+        if: matrix.tree == 'integrated' || matrix.tree == 'together'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:PACKAGE_ROOT/vscode/powershellprotools"
+          $before = (Get-FileHash ./out/extension.js).Hash
+          npm test
+          if ($before -cne (Get-FileHash ./out/extension.js).Hash) { throw 'Tests changed the shipping bundle' }
+          git diff --exit-code HEAD -- package.json src/test
+      - name: Exercise the provider with the packaging dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:PACKAGE_ROOT/vscode/powershellprotools"
+          $mode = if ($env:TREE -in 'standalone','together') { 'candidate' } else { 'original' }
+          $inputs = Get-Content -Raw ./out/inputs.json | ConvertFrom-Json -AsHashtable
+          if (!$inputs.inputs.Contains('src/treeView/moduleTreeView.ts')) { throw 'Missing provider in shipped bundle' }
+          & "$env:GITHUB_WORKSPACE/.github/tests/module-cache/Run.ps1" $mode
+      - name: Save inventory without shipping binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vsix-check-${{ matrix.tree }}
+          path: ${{ runner.temp }}/inventory/*.json
+          if-no-files-found: error
+          retention-days: 14
+  compare:
+    name: Compare both pairs
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: vsix-check-*
+          merge-multiple: true
+      - name: Compare paths, bundles, manifests, generated API and HTML
+        run: |
+          function Compare-Packages($from, $to) {
+            $a = Get-Content -Raw "$from.json" | ConvertFrom-Json
+            $b = Get-Content -Raw "$to.json" | ConvertFrom-Json
+            if ($a.Tree -cne $from -or $b.Tree -cne $to) { throw 'Unexpected sources' }
+            if (Compare-Object $a.Paths $b.Paths -CaseSensitive) { throw 'VSIX paths changed' }
+            if (!$a.Bundle -or !$b.Bundle -or $a.Bundle -ceq $b.Bundle) { throw 'Expected changed extension code' }
+            foreach ($key in 'Html','ManifestWithoutScripts','GeneratedCS','GeneratedTS') {
+              if (!$a.$key -or $a.$key -cne $b.$key) { throw "$key changed in $to" }
+            }
+            Write-Host "$from and $to match on $($a.Paths.Count) paths, both API files, HTML and manifest outside scripts. JS changed from $($a.Bundle) to $($b.Bundle)."
+          }
+          Compare-Packages upstream standalone
+          Compare-Packages integrated together

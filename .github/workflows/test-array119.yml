@@ -1,0 +1,88 @@
+name: Check package arrays on original and fixed trees
+on:
+  push:
+    branches: [test/packager-array-config]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+
+jobs:
+  arrays:
+    name: Check Merge-Script on ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: upstream
+            revision: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - tree: all-33
+            revision: 50cb9b243beb62a6f46c9c254233919fc210e09c
+          - tree: upstream-fixed
+            revision: b6f0594c2046c2b3b822db7c66b4abe117f97512
+          - tree: all-33-fixed
+            revision: cfa2c2aaa751287bc4bc558534abecedf3c3dc93
+    env:
+      REVISION: ${{ matrix.revision }}
+      TREE: ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the standalone and combined patches
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = '73d0c4afcf90e1678c5dee981d6c74e97bb274f1'
+          $all = '50cb9b243beb62a6f46c9c254233919fc210e09c'
+          $fix = 'b6f0594c2046c2b3b822db7c66b4abe117f97512'
+          $integrated = 'cfa2c2aaa751287bc4bc558534abecedf3c3dc93'
+          if ((git show -s --format=%P $fix) -ne $base) { throw 'Unexpected product base' }
+          if ((git show -s --format=%P $integrated) -ne "$all $fix") { throw 'Unexpected integration' }
+          $paths = 'PowerShellToolsPro.Packager/Config/ConfigDeserializer.cs','PowerShellToolsPro.Packager.Test/ConfigDeserializerTests.cs'
+          if (Compare-Object $paths (git diff --name-only $base $fix)) { throw 'Unexpected changed paths' }
+          if (Compare-Object $paths (git diff --name-only $all $integrated)) { throw 'Unexpected integration paths' }
+          git diff --exit-code $fix $integrated -- $paths
+          git diff --exit-code $integrated HEAD -- . ':!.github/tests/array119/' ':!.github/workflows/test-array119.yml'
+      - name: Restore locked cmdlets and stage a local unsigned module
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tree = Join-Path $env:RUNNER_TEMP 'array-source'
+          git worktree add --detach $tree $env:REVISION
+          Set-Location $tree
+          if ((git rev-parse HEAD) -cne $env:REVISION) { throw 'Unexpected product tree' }
+          $project = 'PowerShellToolsPro.Cmdlets/PowerShellToolsPro.Cmdlets.csproj'
+          dotnet --version
+          dotnet restore $project --locked-mode -v quiet
+          dotnet publish $project -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/array-module" -v quiet
+          git diff --exit-code -- '*/packages.lock.json'
+      - name: Exercise real configuration files and hashtables
+        run: |
+          ./.github/tests/array119/Test-ArrayConfig.ps1 -ModuleRoot "$env:RUNNER_TEMP/array-module" -Baseline:($env:TREE -notlike '*-fixed')
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Build the packager tests and run just ConfigDeserializerTests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/array-source"
+          msbuild PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj -restore -p:Configuration=Release -p:Platform=AnyCPU -p:RestoreLockedMode=true -v:minimal
+          git diff --exit-code -- '*/packages.lock.json'
+          $ide = ./Build/vswhere.exe -latest -property productPath | Split-Path
+          $runner = Join-Path $ide 'CommonExtensions/Microsoft/TestWindow/vstest.console.exe'
+          $dll = 'PowerShellToolsPro.Packager.Test/bin/Release/PowerShellToolsPro.Packager.Test.dll'
+          $adapter = (Get-ChildItem "$env:USERPROFILE/.nuget/packages/xunit.runner.visualstudio/2.4.3" -File -Recurse -Filter 'xunit.runner.visualstudio.testadapter.dll' | Where-Object FullName -Match 'net4' | Select-Object -First 1).DirectoryName
+          if (!$adapter) { throw 'Missing xUnit adapter' }
+          & $runner $dll "/TestAdapterPath:$adapter" /Tests:ConfigDeserializerTests '/Logger:trx;LogFileName=array.trx' /ResultsDirectory:results
+          $summary = ([xml](Get-Content results/array.trx -Raw)).TestRun.ResultSummary.Counters
+          $count = if ($env:TREE -like '*-fixed') { 5 } else { 3 }
+          if ($summary.total -ne $count -or $summary.passed -ne $count) { throw 'Unexpected config test results' }
+          Write-Host "$count ConfigDeserializerTests passed"

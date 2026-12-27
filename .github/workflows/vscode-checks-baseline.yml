@@ -1,0 +1,64 @@
+name: Reproduce VS Code lint and test failures
+on:
+  push:
+    branches: [test/vscode-checks-baseline]
+    paths: ['.github/workflows/vscode-checks-baseline.yml']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, combined]
+        install: [locked, fresh]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install dependencies and verify compilation on the unmodified revision
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $base = if ('${{ matrix.base }}' -eq 'upstream') { '73d0c4afcf90e1678c5dee981d6c74e97bb274f1' } else { '30565e79586b73ea629fe466136026fb6365d416' }
+          git switch --detach $base
+          if ((git rev-parse HEAD) -ne $base) { throw 'Unexpected control revision' }
+          Set-Location vscode/powershellprotools
+          node --version
+          npm --version
+          if ('${{ matrix.install }}' -eq 'locked') { npm ci --no-audit --no-fund }
+          else { npm install --package-lock=false --no-audit --no-fund }
+          npm run compile
+          Get-FileHash out/extension.js,src/generated/vscodeApiMetadata.ts,../../HostInjection/Generated/VSCodeApi.g.cs | Format-List
+          if ((Test-Path node_modules/.bin/eslint.cmd) -or (Test-Path out/test/runTest.js)) { throw 'Unexpected test tools' }
+          git diff --exit-code -- package.json package-lock.json
+      - name: Reproduce both command failures and verify the configured linter
+        working-directory: vscode/powershellprotools
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Assert-CommandFailure([string]$label, [scriptblock]$action, [string]$pattern) {
+              $output = & $action 2>&1 | Out-String
+              $code = $LASTEXITCODE
+              Write-Host "$label exited $code"
+              Write-Host $output
+              if ($code -eq 0 -or $output -notmatch $pattern) { throw "Did not reproduce $label" }
+          }
+          Assert-CommandFailure 'npm run lint' { npm.cmd run lint } 'eslint.+is not recognized'
+          Assert-CommandFailure 'npm test' { npm.cmd test } 'eslint.+is not recognized'
+          Assert-CommandFailure 'test entry' { node out/test/runTest.js } 'Cannot find module.+runTest.js'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $report = node node_modules/tslint/bin/tslint -p tsconfig.json --format json | ConvertFrom-Json
+          $report | Group-Object ruleName,ruleSeverity | Format-Table -AutoSize
+          $report | Select-Object -First 3 | Format-List
+          Write-Host "$($report.Count) diagnostics across $(($report.name | Sort-Object -Unique).Count) paths"
+          if ($report.Count -eq 0) { throw 'Expected warnings from the existing rules' }
+          git diff --exit-code -- package.json package-lock.json

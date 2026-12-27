@@ -1,0 +1,65 @@
+name: ConvertTo-WinForm standalone and integrated
+on:
+  push:
+    branches: [test/convert-winforms-output]
+
+permissions:
+  contents: read
+
+jobs:
+  forms:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: standalone
+            source: 5ff1486bf03ddbd026ea502863a9b13685e9703f
+          - label: combined
+            source: 50cb9b243beb62a6f46c9c254233919fc210e09c
+    env:
+      SOURCE_SHA: ${{ matrix.source }}
+      FIX_SHA: 5ff1486bf03ddbd026ea502863a9b13685e9703f
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      SIGNING_CODE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the cmdlet without post-build hooks
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $source = Join-Path $env:RUNNER_TEMP source
+          git worktree add --detach $source $env:SOURCE_SHA
+          if ((git -C $source rev-parse HEAD) -ne $env:SOURCE_SHA) { throw 'Unexpected source' }
+          Set-Location -LiteralPath $source
+          $changed = @('FormDesigner.Generator/FormGenerator.cs','PowerShellToolsPro.Cmdlets/ConvertToWinFormCommand.cs')
+          if ((git rev-parse "$env:FIX_SHA^") -ne '73d0c4afcf90e1678c5dee981d6c74e97bb274f1') { throw 'Unexpected base' }
+          if ($env:SOURCE_SHA -ne $env:FIX_SHA) {
+            git cherry-pick --no-commit $env:FIX_SHA
+            git diff --exit-code $env:FIX_SHA -- $changed
+            git diff --cached --stat
+          }
+          $project = 'PowerShellToolsPro.Cmdlets/PowerShellToolsPro.Cmdlets.csproj'
+          dotnet restore $project --locked-mode -v quiet
+          dotnet publish $project --no-restore -c Release -f netstandard2.0 -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/cmdlets" -v quiet
+          git diff --exit-code -- '*/packages.lock.json'
+      - name: Check all four parameter sets without running generated scripts
+        shell: pwsh
+        run: |
+          ./.github/tests/convert-winforms/Test-Output.ps1 -ModulePath "$env:RUNNER_TEMP/cmdlets/PowerShellToolsPro.Cmdlets.dll" -ReportPath "$env:RUNNER_TEMP/results.json"
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: convert-winforms-${{ matrix.label }}
+          path: ${{ runner.temp }}/results.json
+          if-no-files-found: error
+          retention-days: 14

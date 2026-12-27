@@ -1,7 +1,7 @@
 name: Custom tree refresh and invocation
 on:
   push:
-    branches: [test/custom-tree91-observe]
+    branches: [test/custom-tree91-results]
 
 permissions:
   contents: read

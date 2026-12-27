@@ -13,10 +13,11 @@ foreach ($name in 'Register-VSCodeTreeView','New-VSCodeTreeItem') {
 }
 Write-Host "Testing $Assembly SHA256 $((Get-FileHash -LiteralPath $Assembly).Hash) via PowerShell $($PSVersionTable.PSVersion)"
 $results = [ordered]@{}
+$failures = [Collections.Generic.List[string]]::new()
 function Confirm-Result([string] $Case, [string] $Value, [string] $Expected) {
     Write-Host "$Case = $Value"
     $results.Add($Case,$Value)
-    if ($Value -cne $Expected) { throw "Expected '$Expected' for $Case, got '$Value'" }
+    if ($Value -cne $Expected) { $failures.Add("Expected '$Expected' for $Case, got '$Value'") }
 }
 
 # Real cmdlets return a fresh root each time. Force enumeration so iterator errors surface.
@@ -62,6 +63,23 @@ $service.InvokeChild('Nested','Group')
 $service.InvokeChild('Nested','Group\Child')
 Confirm-Result 'Invoke parent then latest child' ($script:invocations -join ',') $(if ($fixed) { 'Group:Parent,Group\Child:Item2' } else { 'Group\Other:,Group\Child:Item1' })
 
+# Two distinct views can use the same label at both levels without replacing a parent.
+$script:seen = [Collections.Generic.List[string]]::new()
+foreach ($id in 'Left','Right') {
+    Register-VSCodeTreeView -Label $id -LoadChildren {
+        param($parent)
+        New-VSCodeTreeItem -Label 'Same' -HasChildren:($null -eq $parent)
+    } -InvokeChild { $script:seen.Add("$($args[0].TreeViewId)/$($args[0].Path)") }
+    $root = @($service.LoadChildren($id,''))[0]
+    $child = @($service.LoadChildren($id,'Same'))[0]
+    Confirm-Result "Same label at two levels in $id" "$($root.Path):$($root.HasChildren)/$($child.Path):$($child.HasChildren)" 'Same:True/Same\Same:False'
+}
+foreach ($id in 'Right','Left') {
+    $service.InvokeChild($id,'Same')
+    $service.InvokeChild($id,'Same\Same')
+}
+Confirm-Result 'Cross-view path isolation' ($script:seen -join ',') 'Right/Same,Right/Same\Same,Left/Same,Left/Same\Same'
+
 Register-VSCodeTreeView -Label 'Empty' -LoadChildren {}
 Register-VSCodeTreeView -Label 'NoLoader'
 Confirm-Result 'Empty iterator' (@($service.LoadChildren('Empty','')).Count) 0
@@ -75,7 +93,7 @@ $bridge = [runspacefactory]::CreateRunspace()
 $bridge.Open()
 $server.GetType().GetField('_runspace',$flags).SetValue($server,$bridge)
 $null = $server.GetType().GetField('_connected',$flags).GetValue($server).Set()
-function Read-ServerTree([string] $Name, [string] $Path = '') {
+function Read-ServerTree([string] $Name, [string] $Path = '', [string] $Format = 'scalar') {
     $worker = [powershell]::Create()
     try {
         $null = $worker.AddScript({
@@ -100,6 +118,10 @@ function Read-ServerTree([string] $Name, [string] $Path = '') {
             throw "Unexpected server command $($queued.Value)"
         }
         $response = & ([scriptblock]::Create($queued.Value))
+        if ($Format -eq 'collection') {
+            if ($null -ne $response) { throw 'Expected an empty pipeline' }
+            $response = [Collections.Generic.List[object]]::new()
+        }
         [PowerShellProTools.CommandQueue]::SetResults($response, $queued)
         $answer = $worker.EndInvoke($pending)
         if ($worker.HadErrors -or $answer.Count -ne 1) { throw "Unsuccessful worker. $($worker.Streams.Error)" }
@@ -115,13 +137,23 @@ try {
     $many = Read-ServerTree 'Nested' 'Group'
     Confirm-Result 'Server array' "$($many.ErrorType)/$($many.Rows.Count)/$($many.Rows.Path -join ',')" '/2/Group\Child,Group\Other'
     foreach ($name in 'Empty','NoLoader') {
-        $zero = Read-ServerTree $name
-        Write-Host "$name server response: $($zero.Message)"
-        if (!$fixed -and $zero.ErrorType -notin 'InvalidOperationException','NullReferenceException') { throw 'Missing empty-output failure' }
-        Confirm-Result "Server $name" "$($zero.ErrorType)/$($zero.Rows.Count)" $(if ($fixed) { '/0' } else { "$($zero.ErrorType)/0" })
+        foreach ($format in 'scalar','collection') {
+            $zero = Read-ServerTree $name '' $format
+            $json = ConvertTo-Json -InputObject $zero.Rows -Compress
+            $value = "$($zero.ErrorType)/$json"
+            Write-Host "$name $format server response '$value' $($zero.Message)"
+            $expected = if ($fixed) { '/[]' } elseif ($format -eq 'scalar') { '/[null]' } else { 'InvalidOperationException/[]' }
+            Confirm-Result "Server $name $format" $value $expected
+        }
     }
+    # During startup, ExecutePowerShellMainRunspace<T> times out and returns a real empty sequence.
+    $null = $server.GetType().GetField('_connected',$flags).GetValue($server).Reset()
+    $offline = try { @($server.LoadChildren('Nested','')).Count } catch { $_.Exception.GetBaseException().GetType().Name }
+    Confirm-Result 'Server disconnected child count' $offline $(if ($fixed) { '0' } else { 'InvalidOperationException' })
+    Confirm-Result 'Server disconnected view count' (@($server.GetTreeViews()).Count) '0'
 } finally {
     $bridge.Dispose()
 }
 if ($OutputPath) { $results | ConvertTo-Json | Set-Content -LiteralPath $OutputPath -Encoding utf8 }
+if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 Write-Host "Verified $($results.Count) custom tree checks ($Mode)."

@@ -28,7 +28,10 @@ function Read-References($File, $Issues, $Role) {
     if (!$ast.Extent.Text.Contains($expected)) { $Issues.Add("content-$Role") }
     foreach ($dot in $ast.FindAll({param($a) $a -is [CommandAst] -and $a.InvocationOperator -eq [TokenKind]::Dot}, $true)) {
         $ref = $dot.CommandElements[0]
-        if ($dot.CommandElements.Count -eq 1 -and $ref -is [StringConstantExpressionAst]) {
+        if ($dot.Extent.Text -ceq '. $MyInvocation.InvocationName.Replace(''form.ps1'', ''form.designer.ps1'')') {
+            # Simulate the legacy invocation with an absolute script path.
+            $File.Replace('form.ps1', 'form.designer.ps1')
+        } elseif ($dot.CommandElements.Count -eq 1 -and $ref -is [StringConstantExpressionAst]) {
             $ref.Value
         } elseif ($dot.CommandElements.Count -eq 1 -and $ref -is [ExpandableStringExpressionAst] -and
                   $ref.NestedExpressions.Count -eq 1 -and $ref.NestedExpressions[0].Extent.Text -eq '$PSScriptRoot' -and
@@ -90,7 +93,9 @@ function Test-Conversion {
     } else {
         $refs = @(Read-References $logic $issues logic)
         $designerRefs = @(Read-References $designer $issues designer)
-        if ($designerRefs.Count) { $issues.Add('unexpected-designer-reference') }
+        if ($designerRefs.Count -ne 1 -or $designerRefs[0] -cne 'InitializeComponent') {
+            $issues.Add('unexpected-designer-reference')
+        }
         if ($Set -eq 'Path' -and $refs[0] -cne $inputFile) { $issues.Add('source-reference') }
         $count = if ($Set -eq 'Path') { 2 } else { 1 }
         if ($refs.Count -ne $count -or $refs[-1] -cne $designer) { $issues.Add('designer-reference') }
@@ -127,8 +132,16 @@ $bad = @($rows | Where-Object { $_.issues.Count })
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReportPath -Encoding utf8
 if ($rows.Count -ne 14) { throw 'Expected fourteen cases' }
 if ($Baseline) {
-    foreach ($name in 'documented','uppercase','definition','logicCollision','designerCollision') {
-        if ($bad.case -notcontains $name) { throw "Expected baseline issue in $name" }
+    $expected = @{
+        documented='designer-reference'; uppercase='missing-designer'; parent='cmdlet-error'
+        repeated='unexpected-output'; apostrophe='syntax-logic'; definition='designer-reference'
+        function='missing-designer'; cmdlet='designer-reference'; whitespace='cmdlet-error'
+        logicCollision='overwritten'; designerCollision='overwritten'; wrongSuffix='overwritten'
+    }
+    foreach ($row in $rows) {
+        if ($expected.ContainsKey($row.case)) {
+            if ($row.issues -notcontains $expected[$row.case]) { throw "Expected baseline issue in $($row.case)" }
+        } elseif ($row.issues.Count) { throw "Expected working control in $($row.case)" }
     }
     if (($rows | Where-Object case -eq documented).error) { throw 'The documented command failed to run' }
 } elseif ($bad.Count) {

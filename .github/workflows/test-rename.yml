@@ -1,0 +1,72 @@
+name: Compare applied PowerShell rename edits
+on:
+  push:
+    branches: [test/tools07-integrated-rename]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  workspace:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 2d2912b618eb11893574e35844fb5383d77e9b0b
+            fixed: 'no'
+            label: control
+          - revision: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+            fixed: 'yes'
+            label: candidate
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      SIGNING_CODE: 'false'
+      SOURCE: ${{ matrix.revision }}
+      PPT_FIXED: ${{ matrix.fixed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Verify locked host inputs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/tests/rename/' ':!.github/tests/workspace/' ':!.github/workflows/test-rename.yml' ':!.github/workflows/test-workspace.yml'
+          git diff --exit-code HEAD~2 HEAD^ -- . ':!HostInjection/Refactoring/RenameSymbol.cs'
+          git diff --exit-code 36f53f247dd760551dac66a54d4e5f05f52e4abe HEAD^ -- HostInjection/Refactoring/RenameSymbol.cs
+          git worktree add --detach "$env:RUNNER_TEMP/source" $env:SOURCE
+          Set-Location "$env:RUNNER_TEMP/source"
+          if ((git rev-parse HEAD) -ne $env:SOURCE -or (git status --porcelain)) { throw 'Wrong workspace content' }
+          $env:PPT_REPORTS="$env:RUNNER_TEMP/reports"
+          "PPT_REPORTS=$env:PPT_REPORTS" >> $env:GITHUB_ENV
+          $null=New-Item -Type Directory -Path $env:PPT_REPORTS
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          git diff --exit-code -- '*/packages.lock.json'
+      - name: Apply edits from the real named pipe to PowerShell scripts
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/source"
+          $env:PSModuleAnalysisCachePath="$env:RUNNER_TEMP/host.cache"
+          Copy-Item "$env:GITHUB_WORKSPACE/.github/tests/rename/RenameComparisons.cs" PowerShellProTools.Host.Tests/
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
+          dotnet test $project -c Release --no-restore --no-build --logger "trx;LogFileName=rename.trx" --results-directory "$env:PPT_REPORTS" --blame-hang-timeout 80s
+          $counts=([xml](Get-Content "$env:PPT_REPORTS/rename.trx" -Raw)).TestRun.ResultSummary.Counters
+          if ($counts.total -ne 48 -or $counts.passed -ne 48) {throw 'Unexpected host suite'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: rename-${{ matrix.label }}
+          path: |
+            ${{ runner.temp }}/reports/*.json
+            ${{ runner.temp }}/reports/*.trx
+          retention-days: 14
+          if-no-files-found: error

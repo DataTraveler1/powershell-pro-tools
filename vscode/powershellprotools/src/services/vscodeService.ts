@@ -11,68 +11,113 @@ export default class VSCodeService {
     decorations: any;
     apiDispatcher: VSCodeApiDispatcher;
 
-    init() {
-        this.decorations = {}
+    private readonly streams = new Set<net.Socket>();
+    private disposed = false;
+    private pending: { pid: number, challenge: string };
+    private proof: any;
+    private accepting = false;
+
+    async init(pid: number): Promise<void> {
+        if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid PowerShell process ID.");
+        this.decorations = {};
         this.apiDispatcher = new VSCodeApiDispatcher();
-        var _this = this;
-
-        var data = '';
-
-        this.server = net.createServer(function (stream) {
-            stream.on('connect', () => {
-                console.log("connected");
-            })
-            stream.on('data', (c) => {
-                const str = c.toString();
-
-                if (!str.endsWith('!PS')) {
-                    data += str;
-                    return;
-                }
-                else {
-                    data += str.substr(0, str.length - 3);
-                }
-
-                try {
-                    const msg = JSON.parse(data);
-                    if (msg.protocol === 'vscode-api' || msg.Protocol === 'vscode-api') {
-                        _this.apiDispatcher.dispatch(_this.normalizeApiRequest(msg)).then(response => {
-                            stream.write(JSON.stringify(response));
-                            stream.end();
-                        });
-                        return;
-                    }
-
-                    _this.processMsg(msg, (s) => {
-                        if (s && s !== '') {
-                            stream.write(s);
-                        }
-                        stream.end();
-                    });
-                }
-                catch (er) {
-                    Container.Log(er);
-                }
-                finally {
-                    data = ''
-                }
-
+        const pipePath = process.platform === "win32" ? `\\\\.\\pipe\\PPTPipeCode${pid}` : `/tmp/PPTPipeCode${pid}`;
+        this.server = net.createServer(stream => this.receive(stream));
+        await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                this.dispose();
+                reject(new Error("Timed out opening the VS Code pipe."));
+            }, 5000);
+            this.server.on("error", error => {
+                clearTimeout(timeout);
+                reject(error);
+                if (this.accepting && !this.disposed) Container.PowerShellService.connectionLost(this);
+            });
+            this.server.listen(pipePath, () => {
+                clearTimeout(timeout);
+                if (this.disposed) {
+                    this.server.close();
+                    reject(new Error("The session was replaced."));
+                } else resolve();
             });
         });
+    }
 
-        var terminal = vscode.window.terminals.find(x => x.name === "PowerShell Extension");
-        if (terminal == null) {
-            throw "PowerShell Extension not found.";
-        }
+    expectProbe(pid: number, challenge: string) {
+        this.pending = { pid, challenge };
+        this.proof = undefined;
+    }
 
-        terminal.processId.then(x => {
-            var pipePath = `/tmp/PPTPipeCode${x}`;
-            if (process.platform === "win32") {
-                pipePath = `\\\\.\\pipe\\PPTPipeCode${x}`;
+    verifyProbe(data: any): boolean {
+        const proof = this.proof;
+        this.proof = undefined;
+        this.pending = undefined;
+        if (!proof || !data || data.Protocol !== 1 || data.ProcessId !== proof.ProcessId ||
+            data.RunspaceId !== proof.RunspaceId || data.RunspaceInstanceId !== proof.RunspaceInstanceId ||
+            data.Challenge !== proof.Challenge || this.disposed) return false;
+
+        this.accepting = true;
+        return true;
+    }
+
+    private receive(stream: net.Socket) {
+        if (this.disposed) { stream.destroy(); return; }
+        this.streams.add(stream);
+        stream.once("close", () => this.streams.delete(stream));
+        stream.on("error", () => stream.destroy());
+        stream.setTimeout(30000, () => stream.destroy());
+        stream.setEncoding("utf8");
+        let data = "";
+        const receive = (chunk: string) => {
+            data += chunk;
+            if (data.length > 32 * 1024 * 1024) { stream.destroy(); return; }
+            if (!data.endsWith("!PS")) return;
+            // A connection carries exactly one request. The suffix and a UTF-8
+            // character can both cross stream boundaries.
+            stream.removeListener("data", receive);
+            stream.setTimeout(0);
+            const reply = (value?: string) => {
+                if (!this.disposed && !stream.destroyed) stream.end(value || "");
+            };
+            try {
+                const msg = JSON.parse(data.slice(0, -3));
+                if (msg.type === "SessionProbe") {
+                    const proof = msg.args;
+                    if (!this.pending || !proof || proof.Protocol !== 1 || proof.ProcessId !== this.pending.pid ||
+                        proof.Challenge !== this.pending.challenge || !Number.isSafeInteger(proof.RunspaceId) ||
+                        proof.RunspaceId <= 0 || !proof.RunspaceInstanceId) {
+                        stream.destroy();
+                        return;
+                    }
+                    this.pending = undefined;
+                    this.proof = proof;
+                    reply(proof.Challenge);
+                } else if (!this.accepting) {
+                    stream.destroy();
+                } else if (msg.protocol === "vscode-api" || msg.Protocol === "vscode-api") {
+                    this.apiDispatcher.dispatch(this.normalizeApiRequest(msg))
+                        .then(response => reply(JSON.stringify(response)))
+                        .catch(() => stream.destroy());
+                } else {
+                    this.processMsg(msg, reply);
+                }
+            } catch {
+                stream.destroy();
             }
+        };
+        stream.on("data", receive);
+    }
 
-            this.server.listen(pipePath);
-        });
+    dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        this.accepting = false;
+        this.pending = undefined;
+        this.proof = undefined;
+        if (this.server?.listening) this.server.close();
+        for (const stream of this.streams) stream.destroy();
+        this.streams.clear();
+        for (const key of Object.keys(this.decorations || {})) this.decorations[key].dispose();
     }
 
     normalizeApiRequest(msg: any): any {
@@ -124,11 +169,6 @@ export default class VSCodeService {
             }
         );
 
-        var terminal = vscode.window.terminals.find(x => x.name === "PowerShell Extension");
-        if (terminal == null) {
-            throw "PowerShell Extension not found.";
-        }
-
         const resourcesHead = `<link rel="stylesheet" href="${cssUri}">
         <script src="${jsUri}"></script>`
 
@@ -168,8 +208,8 @@ export default class VSCodeService {
 
         switch (msg.type) {
             case "Terminated":
-                Container.Log("PowerShell Extension has exited. Will attempt to reconnect.");
-                Container.PowerShellService.Reconnect(() => { }).catch(error => Container.Log("Reconnect failed. " + error));
+                callback();
+                Container.PowerShellService.connectionLost(this);
                 break;
             case "Out-GridView":
                 this.outDataGridView(msg.args, callback);
@@ -390,4 +430,4 @@ export default class VSCodeService {
                 break;
         }
     }
-} 
+}

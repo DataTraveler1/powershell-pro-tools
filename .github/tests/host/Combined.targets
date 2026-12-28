@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'PowerShellProTools.Host.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)Combined.cs" />
+  </ItemGroup>
+</Project>

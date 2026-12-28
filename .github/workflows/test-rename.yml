@@ -19,6 +19,9 @@ jobs:
           - revision: 2360975833a2607f646e80ccf8b3389fe1d7c54c
             fixed: 'no'
             label: control
+          - revision: 61ce35233b413fa0b539889db643c92afc1011f6
+            fixed: 'yes'
+            label: candidate
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       SIGNING_CODE: 'false'

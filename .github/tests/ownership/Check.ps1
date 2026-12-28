@@ -75,7 +75,8 @@ function Read-Fixture($Process) {
         throw "Fixture exit $($Process.ExitCode)"
     }
     $status,$location = (Get-Content -LiteralPath $record -Raw).Split('|')
-    Assert-Observed ($status -eq 'embedded' -and $location.StartsWith($temp.FullName + '\')) 'module loaded from isolated temp'
+    Write-Host "Resolved module directory $location"
+    Assert-Observed ($status -eq 'embedded' -and $location.StartsWith($temp.FullName + '\',[StringComparison]::OrdinalIgnoreCase)) 'module loaded from isolated temp'
     return $location
 }
 $exe = New-FixtureHost 'framework'
@@ -126,7 +127,7 @@ if ($child.ExitCode -eq 0) {
 }
 Set-Content -LiteralPath $source -Value @'
 $ErrorActionPreference = 'Stop'
-$m = Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop -PassThru
+$m = Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop -PassThru -Force
 if ((ConvertTo-Json @{value=21}) -notmatch '21') { throw 'Missing function' }
 [IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", 'embedded|' + $m.ModuleBase)
 '@

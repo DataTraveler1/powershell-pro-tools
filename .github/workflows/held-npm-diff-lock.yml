@@ -1,0 +1,53 @@
+name: Refresh the transitive diff lock on Windows
+on:
+  push:
+    branches: [test/held-npm-diff-lock]
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Refresh only the transitive development dependency
+        shell: pwsh
+        working-directory: vscode/powershellprotools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^) -cne '0cb52a941cdd66cfe58353541fd55c7c5aad80db') { throw 'Check the base revision' }
+          node --version
+          npm --version
+          $old = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $diff = 'node_modules/diff'
+          if ($old.packages[$diff].version -ne '4.0.2' -or $old.packages['node_modules/tslint'].dependencies.diff -ne '^4.0.1') { throw 'Check parent' }
+          npm update diff --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package.json
+          git diff -- package-lock.json
+          $new = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $current = $new.packages[$diff]
+          if (!$current.dev -or [Version]$current.version -lt [Version]'4.0.4' -or [Version]$current.version -ge [Version]'5.0.0') { throw 'Check the new diff version' }
+          if ($old.packages.Count -ne $new.packages.Count) { throw 'Package count changed' }
+          foreach ($key in $old.packages.Keys) {
+            if ($key -ceq $diff) { continue }
+            if (($old.packages[$key] | ConvertTo-Json -Depth 50) -cne ($new.packages[$key] | ConvertTo-Json -Depth 50)) { throw "Unrelated lock change at $key" }
+          }
+          $out = (New-Item -ItemType Directory ../../diff-graph).FullName
+          Copy-Item -LiteralPath package-lock.json -Destination $out
+          Get-FileHash package-lock.json | Format-List
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diff-graph
+          path: diff-graph/
+          retention-days: 14
+          if-no-files-found: error

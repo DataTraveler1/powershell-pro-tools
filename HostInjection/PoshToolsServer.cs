@@ -109,7 +109,9 @@ namespace PowerShellToolsPro
                             var decodedRequest = Encoding.UTF8.GetString(Convert.FromBase64String(input));
                             var request = JsonConvert.DeserializeObject<Request>(decodedRequest);
 
-                            var method = GetType().GetMethod(request.Method);
+                            // The wire protocol supplies no type arguments for generic helper overloads.
+                            var method = GetType().GetMethods().SingleOrDefault(m =>
+                                m.Name == request.Method && !m.ContainsGenericParameters);
                             methodName = method?.Name;
 
 

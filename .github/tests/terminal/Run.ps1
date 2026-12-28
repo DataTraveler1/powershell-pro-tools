@@ -48,10 +48,10 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     } | ConvertTo-Json | Set-Content "$probe/case.json"
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
                    '--disable-updates','--disable-telemetry',"--user-data-dir=$user","--extensions-dir=$extensions",$project)
+    $lines = 0
     foreach ($launch in 1,2) {
         $editor = Start-Process "$root/editor/Code.exe" -ArgumentList $arguments -PassThru -WindowStyle Hidden
         $deadline = [datetime]::UtcNow.AddSeconds($(if ($Cycle) { 240 } else { 120 }))
-        $lines = 0
         while (!$editor.HasExited -and [datetime]::UtcNow -lt $deadline) {
             Start-Sleep -Seconds 1
             if (Test-Path $report) {
@@ -101,17 +101,17 @@ function Test-TerminalCase {
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
 $stable = $env:PSEXT -eq '2025.4.0'
-Test-TerminalCase microsoft $true -Restart -Cycle:$stable
+Test-TerminalCase microsoft $true -Restart -Cycle
+Test-TerminalCase microsoft $false -Restart -Cycle
 if ($stable) {
-    Test-TerminalCase microsoft $false -Restart -Cycle
     Test-TerminalCase upstream $true
     Test-TerminalCase upstream $false
 }
 Test-TerminalCase guarded $true
 Test-TerminalCase guarded $false
-Test-TerminalCase diagnostic $true -Restart -Cycle:$stable
+Test-TerminalCase diagnostic $true -Restart -Cycle
+Test-TerminalCase diagnostic $false -Restart -Cycle
 if ($stable) {
-    Test-TerminalCase diagnostic $false -Restart -Cycle
     Test-TerminalCase diagnostic $true -Scenario '-selection'
     Test-TerminalCase diagnostic $true -Scenario '-manual'
     Test-TerminalCase diagnostic $true -Scenario '-hidden'

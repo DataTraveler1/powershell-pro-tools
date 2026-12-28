@@ -80,6 +80,7 @@ async function inspect(service, pid, event, recover = false) {
         workspaceAdds: service.observedAdds || 0
     });
     if (!same || response.Error || !response.Data) throw new Error('PowerShell process mismatch');
+    if (service.status !== 2 || service.observedConnect?.Data !== true) throw new Error('Missing session handshake');
     if (!recover && reverseStatus !== 'ok') throw new Error('Cold reverse request failed');
 }
 // This pseudoterminal has no shell. Its only observable result is an input count.
@@ -171,6 +172,7 @@ async function run(context) {
         await pause(1000);
         const next = await mainPid('session');
         report('replaced', { changed: next !== pid, previous: await reverse(pid), current: await reverse(next) });
+        if (next === pid) throw new Error('Restart did not replace the session');
         if (service) await inspect(service, next, 'reconnect', true);
     }
     if (config.cycle && phase !== 'relaunch') {
@@ -181,11 +183,18 @@ async function run(context) {
         }[phase];
         fs.writeFileSync(marker, next);
         report('transition', {next});
-        await vscode.commands.executeCommand(command);
+        // The command's caller is part of the host that is being retired.
+        // The outer runner requires the successor to start and finish its probes.
+        try { await vscode.commands.executeCommand(command); }
+        catch (error) {
+            if (error.message !== 'Canceled') throw error;
+            report('retired', {next});
+        }
         return;
     }
     report('done', { terminals: await snapshot() });
-    await vscode.commands.executeCommand('workbench.action.quit');
+    try { await vscode.commands.executeCommand('workbench.action.quit'); }
+    catch (error) { if (error.message !== 'Canceled') throw error; }
 }
 exports.activate = function(context) {
     if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== 'DataTraveler1/powershell-pro-tools') return;

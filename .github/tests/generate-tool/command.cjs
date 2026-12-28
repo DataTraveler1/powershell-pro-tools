@@ -51,12 +51,21 @@ generateTool();
 generateWinForm();
 
 async function check(name) {
-    const dir = path.join(root, name);
+    const dir = path.join(root, name === 'repeated' ? 'folder.ps1 name' : name);
     fs.mkdirSync(dir);
-    const input = path.join(dir, name === 'stale' ? 'Sample.PS1' : 'Sample.ps1');
-    const logic = path.join(dir, 'Sample.form.ps1');
-    const designer = path.join(dir, 'Sample.form.designer.ps1');
-    const output = path.join(dir, 'Sample.form.exe');
+    const stem = name === 'repeated' ? 'Sample.ps1' : 'Sample';
+    const input = path.join(dir, stem + (name === 'stale' ? '.PS1' : '.ps1'));
+    const logic = path.join(dir, stem + '.form.ps1');
+    const designer = path.join(dir, stem + '.form.designer.ps1');
+    const output = path.join(dir, stem + '.form.exe');
+    const bystander = path.join(process.env.TEMP, path.basename(input));
+    const stagedName = path.join(process.env.TEMP, path.basename(logic));
+    const guardForm = process.env.TREE === 'together';
+    const protectedFiles = guardForm ? [bystander, stagedName] : [bystander];
+    for (const other of protectedFiles) {
+        if (!fs.existsSync(other)) fs.writeFileSync(other, 'bystander');
+        assert.equal(fs.readFileSync(other, 'utf8'), 'bystander');
+    }
     const marker = 'function Get-Fixture { param([string]$Name) "generate-marker:' + name + ':$Name" }';
     fs.writeFileSync(input, marker);
     if (['stale','legacy-stale','blocked'].includes(name)) fs.writeFileSync(output, 'old application fixture');
@@ -71,6 +80,8 @@ async function check(name) {
     current.form = fs.existsSync(logic) && fs.existsSync(designer);
     console.log(JSON.stringify(current));
     assert(current.sourcePreserved);
+    for (const other of protectedFiles) assert.equal(fs.readFileSync(other, 'utf8'), 'bystander');
+    current.protectedNames = protectedFiles.map(other => path.basename(other));
     assert.equal(current.calls[0].method, 'GenerateWinForm');
     assert.deepEqual(current.calls[0].args, [input, logic, name !== 'form']);
     assert.equal(current.calls.length, 1);
@@ -92,7 +103,7 @@ async function check(name) {
     }
 }
 async function main() {
-    for (const name of ['form','clean','stale','blocked','legacy-clean','legacy-stale']) await check(name);
+    for (const name of ['form','clean','stale','repeated','blocked','legacy-clean','legacy-stale']) await check(name);
 }
 const deadline = setTimeout(() => { console.error('Pipe timeout'); process.exit(2); }, 240000);
 main().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => {

@@ -57,8 +57,9 @@ try {
         $version = & $node --version
         $dir = (New-Item -ItemType Directory "$env:RUNNER_TEMP/tool checks $version").FullName
         & $node "$PSScriptRoot/command.cjs" $bundle $pipe $dir "$reports/$version.json" $mode
-        $resources = foreach ($case in 'clean','stale') {
-            $exe = Join-Path $dir "$case/Sample.form.exe"
+        $resources = foreach ($case in 'clean','stale','repeated') {
+            $relative = if ($case -eq 'repeated') { 'folder.ps1 name/Sample.ps1.form.exe' } else { "$case/Sample.form.exe" }
+            $exe = Join-Path $dir $relative
             $record = [ordered]@{ case=$case; hash=(Get-FileHash -LiteralPath $exe).Hash }
             $script = Read-EmbeddedScript $exe $record
             $parseErrors = $null
@@ -70,6 +71,6 @@ try {
             $record
         }
         $resources | ConvertTo-Json -Depth 5 | Set-Content "$reports/resources-$version.json"
-        Write-Host "Verified the two newly generated scripts without running the executables on $version"
+        Write-Host "Verified the three newly generated scripts without running the executables on $version"
     }
 } finally { $logger.Dispose() }

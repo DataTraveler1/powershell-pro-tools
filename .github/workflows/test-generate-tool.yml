@@ -1,7 +1,7 @@
-name: Compare Generate Tool using the packaged extension
+name: Check Generate Tool paths and preserved temporary files
 on:
   push:
-    branches: [test/generate-tool-verify]
+    branches: [test/generate-tool-paths]
 permissions:
   contents: read
 defaults:
@@ -65,6 +65,15 @@ jobs:
           Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
           Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
           Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Check developer commands when the integrated repair is present
+        if: matrix.tree == 'together'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:PACKAGE_ROOT/vscode/powershellprotools"
+          $before = (Get-FileHash ./out/extension.js).Hash
+          npm test
+          & "$env:NODE12" out/test/index.js
+          if ($before -ne (Get-FileHash ./out/extension.js).Hash) { throw 'Testing changed the shipping bundle' }
       - name: Exercise Generate Tool over a real named pipe without launching an executable
         run: ./.github/tests/generate-tool/Check.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

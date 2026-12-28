@@ -55,6 +55,10 @@ foreach ($variant in $revisions.Keys) {
             Copy-Item package.json,media,resources,logo.png $out -Recurse
             Copy-Item out/extension.js "$out/out"
             $record.bundles[$variant] = @{ sha=$sha; hash=(Get-FileHash out/extension.js).Hash }
+            if ($env:PRODUCT -ne $env:CONTROL) {
+                node "$PSScriptRoot/observe.cjs" "$root/observed.js"
+                $record.bundles.observed = @{sha=$sha;hash=(Get-FileHash "$root/observed.js").Hash}
+            }
         } finally { Pop-Location }
         foreach ($project in 'HostInjection/PowerShellProTools.Common.csproj','PowerShellToolsPro.Cmdlets/PowerShellToolsPro.Cmdlets.csproj') {
             dotnet restore $project --locked-mode --verbosity quiet

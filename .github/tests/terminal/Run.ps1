@@ -25,6 +25,11 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     }
     $settings | ConvertTo-Json | Set-Content "$user/User/settings.json"
     $workspace = @{}
+    'function Get-PairMarker {}' | Set-Content "$project/seed.ps1"
+    if ($Scenario -eq '-windows') {
+        $null = New-Item -Type Directory "$profile/second"
+        Copy-Item "$project/seed.ps1" "$profile/second"
+    }
     if ($Override) { $workspace['terminal.integrated.enablePersistentSessions'] = $Enabled }
     $workspace | ConvertTo-Json | Set-Content "$project/.vscode/settings.json"
     $files = "$user/User/settings.json","$project/.vscode/settings.json"
@@ -33,6 +38,11 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     if ($Mode -ne 'microsoft') {
         $target = "$extensions/ironmansoftware.powershellprotools-2026.2.1"
         Copy-Item "$root/guarded" $target -Recurse
+        if ($Mode -eq 'observed') { Copy-Item "$root/observed.js" "$target/out/extension.js" -Force }
+        if ($Scenario -eq '-retry') {
+            $manifest = "$target/Modules/PowerShellProTools.VSCode/PowerShellProTools.VSCode.psd1"
+            Move-Item -LiteralPath $manifest -Destination "$probe/held.psd1"
+        }
     }
     Copy-Item "$PSScriptRoot/probe.js" $probe
     if ($Scenario -eq '-debug') {
@@ -50,6 +60,7 @@ Start-Sleep -Seconds 6
         report=$report; enabled=$Enabled; mode=$Mode; version=$env:PSEXT
         ambiguity=($Scenario -eq '-selection'); manual=($Scenario -eq '-manual')
         debug=($Scenario -eq '-debug')
+        candidate=($env:PRODUCT -ne $env:CONTROL); scenario=$Scenario
         restart=$Restart.IsPresent; cycle=$Cycle.IsPresent
     } | ConvertTo-Json | Set-Content "$probe/case.json"
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -91,6 +102,16 @@ Start-Sleep -Seconds 6
     }
     $checks | ConvertTo-Json -Depth 5 -Compress | Tee-Object "$root/reports/$name-settings.json"
     if ($checks | Where-Object { $_['keys'] -match '^(terminal|poshProTools)\.' }) { throw 'Terminal or product settings changed' }
+    if ($Mode -in 'observed','exact') {
+        if ($checks | Where-Object { !$_.identical }) { throw 'Disposable profile settings changed' }
+        $phases = if ($Cycle) { 4 } elseif ($Scenario -eq '-windows') { 2 } else { 1 }
+        if ($Scenario -eq '-windows' -and 'peer-ok' -notin $events.event) { throw 'Missing second window confirmation' }
+        $restarts = if (!$Restart) { 0 } elseif ($Cycle) { 2 } else { 1 }
+        if (@($events | Where-Object event -eq ready-check).Count -ne ($phases+$restarts)) { throw 'Missing readiness confirmation' }
+        if (@($events | Where-Object event -eq recovered).Count -ne $restarts) { throw 'Missing replacement confirmation' }
+        $transitions = $restarts + $(if ($Cycle) { 3 } else { 0 })
+        Write-Host "Validated $transitions transitions on persistence $Enabled."
+    }
     if ($Mode -eq 'guarded') {
         $activated = @($events | Where-Object event -eq activated)
         if ($activated.Count -ne 1) { throw 'Missing activation' }
@@ -108,7 +129,23 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-if ($env:RESOLVER) {
+if ($env:TRACK -eq 'smoke') {
+    Test-TerminalCase observed $true -Restart -Cycle
+    Test-TerminalCase observed $false -Restart
+    Test-TerminalCase exact $true -Restart
+} elseif ($env:TRACK -eq 'focus') {
+    Test-TerminalCase observed $true -Scenario '-retry'
+    Test-TerminalCase observed $true -Scenario '-selection'
+    Test-TerminalCase observed $true -Restart -Scenario '-windows'
+    Test-TerminalCase observed $true -Restart -Scenario '-manual'
+    Test-TerminalCase observed $true -Restart -Scenario '-hidden'
+    Test-TerminalCase exact $false -Restart -Override
+    Test-TerminalCase exact $true -Restart -Override
+} elseif ($env:TRACK -eq 'repeat') {
+    foreach ($index in 1,2) {
+        Test-TerminalCase observed ($env:KEEP -eq 'true') -Restart -Cycle -Scenario "-round$index"
+    }
+} elseif ($env:RESOLVER) {
     Test-TerminalCase microsoft $true -Restart -Scenario '-debug'
 } else {
     Test-TerminalCase microsoft $true -Restart

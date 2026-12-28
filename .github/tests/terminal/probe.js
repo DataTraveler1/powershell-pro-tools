@@ -40,7 +40,7 @@ async function mainPid(event) {
     return matches[0].pid;
 }
 // Same reverse request as the single-terminal Node fixture, sent to the live editor.
-function reverse(pid) {
+function reverse(pid, token) {
     return new Promise(resolve => {
         const socket = net.connect('\\\\.\\pipe\\PPTPipeCode' + pid);
         let text = '';
@@ -51,7 +51,10 @@ function reverse(pid) {
             resolve(result);
         }
         socket.on('error', e => finish(e.code));
-        socket.on('connect', () => socket.write(JSON.stringify({
+        socket.on('connect', () => socket.write(JSON.stringify(token ? {
+            protocol:'vscode-api', id:'ack', operation:'invoke', target:{path:['commands']},
+            member:'executeCommand', arguments:[{kind:'primitive',value:'fixture.ack'}, {kind:'primitive',value:token}]
+        } : {
             protocol: 'vscode-api', id: 'version', operation: 'get', member: 'version'
         }) + '!PS'));
         socket.setEncoding('utf8');
@@ -59,6 +62,7 @@ function reverse(pid) {
         socket.on('end', () => {
             try {
                 const reply = JSON.parse(text);
+                if (token) return finish(reply.id === 'ack' && reply.success && reply.result.value === true ? 'ok' : 'invalid');
                 finish(reply.id === 'version' && reply.success && reply.result.value === vscode.version ? 'ok' : 'invalid');
             } catch { finish('invalid'); }
         });
@@ -159,7 +163,162 @@ async function checkDuplicate(ms, id, pid) {
     output.dispose();
     return duplicate && selected && !inputs;
 }
+function check(condition, message) {
+    if (!condition) {
+        report('violation',{check:message});
+        throw new Error('Fixture assertion');
+    }
+}
+async function until(test, label, limit=30000) {
+    const started=Date.now();
+    do {
+        if (await test()) return;
+        await pause(125);
+    } while (Date.now()-started < limit);
+    throw new Error('Deadline: ' + label);
+}
+let expectedToken;
+let deliveries=0;
+function registerProof(context) {
+    context.subscriptions.push(vscode.commands.registerCommand('fixture.ack', token => {
+        deliveries++;
+        return !!expectedToken && token === expectedToken;
+    }));
+}
+async function checkReverse(pid) {
+    const before=deliveries;
+    expectedToken=require('node:crypto').randomUUID();
+    try {
+        const result=await reverse(pid,expectedToken);
+        check(result === 'ok' && deliveries === before+1,'single local reverse delivery');
+    } finally { expectedToken=undefined; }
+}
+function session(ppt) { return ppt.exports?.fixtureService?.(); }
+async function checkIndex(service) {
+    const dir=vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const seed=path.join(dir,'seed.ps1');
+    const contains=async (file, name)=>{
+        const defs=await bound(service.GetFunctionDefinitions(file,dir),'workspace query',6500);
+        return !!defs?.some(item=>item.Name === name);
+    };
+    await until(()=>contains(seed,'Get-PairMarker'),'seed registration',12000);
+    const count=service.countAnalyzeWorkspaceFiles || 0;
+    const file=path.join(dir,'marker-' + require('node:crypto').randomUUID() + '.ps1');
+    const edit=new vscode.WorkspaceEdit();
+    edit.createFile(vscode.Uri.file(file),{contents:Buffer.from('function Get-MarkerItem {}')});
+    check(await vscode.workspace.applyEdit(edit),'workspace file creation');
+    await until(()=>contains(file,'Get-MarkerItem'),'index refresh',12000);
+    await pause(250);
+    check(service.countAnalyzeWorkspaceFiles === count+1,'single analysis dispatch');
+}
+async function confirm(ppt,pid,stage,generation,prior) {
+    const observed=config.mode === 'observed';
+    const service=session(ppt);
+    check(!observed || !!service,'service exposed');
+    const started=Date.now();
+    // Passively observe the session before any forward request could trigger reconnection.
+    try {
+        if (observed) {
+            await until(()=>service.status === 2 && service.session?.pid === pid,'automatic recovery',45000);
+        } else {
+            await until(async()=>await reverse(pid) === 'ok','original bundle listener',45000);
+        }
+    } catch (error) {
+        report('not-ready',{stage,status:service?.status,paired:service?.session?.pid === pid,
+            runspace:!!service?.transport?.runspace,workspaceAdds:service?.countAddWorkspaceFolder || 0});
+        throw error;
+    }
+    const elapsed=Date.now()-started;
+    const oldStatus=prior ? await reverse(prior.pid) : undefined;
+    if (prior) check(oldStatus === 'ENOENT','retired reverse endpoint');
+    check(await reverse(pid) === 'ok','live reverse endpoint');
+    await checkReverse(pid);
+    if (observed) {
+        const name=service.pipeName;
+        const transport=service.transport;
+        const runspace=transport?.runspace;
+        check(!!name && !!runspace,'authenticated transport');
+        if (prior) check(prior.name !== name && prior.transport !== transport && prior.transport.runspace !== runspace,'new connection lifetime');
+        const response=await bound(service.invokeMethod('ExecutePowerShell',['$PID'],false),'forward ownership',10000);
+        check(!response.Error && Number(response.Data) === pid,'same PowerShell process');
+        await checkIndex(service);
+        check(service.countAddWorkspaceFolder === generation,'exact workspace replay count');
+        const confirmations=transport.countConfirm;
+        check(confirmations >= 1,'session challenge received');
+        await bound(service.Reconnect(),'revalidate ready session',15000);
+        check(transport.countConfirm === confirmations+1,'fresh challenge on revalidation');
+        check(service.status === 2 && service.pipeName === name && service.transport === transport &&
+            service.transport.runspace === runspace && service.session.pid === pid,'idempotent reconfirmation');
+        check(service.countAddWorkspaceFolder === generation,'no duplicate workspace registration');
+        await checkReverse(pid);
+    }
+    report('ready-check',{stage,elapsed,observed,generation,workspaceAdds:service?.countAddWorkspaceFolder,
+        analyses:service?.countAnalyzeWorkspaceFiles,deliveries,oldStatus});
+    return {pid,name:service?.pipeName,transport:service?.transport};
+}
+async function retryAfterRestoringModule(ppt) {
+    const service=session(ppt);
+    check(service.status === 1 && !service.transport,'failed startup kept session inactive');
+    await vscode.commands.executeCommand('notifications.clearAll');
+    const manifest=path.join(ppt.extensionPath,'Modules','PowerShellProTools.VSCode','PowerShellProTools.VSCode.psd1');
+    fs.renameSync(path.join(__dirname,'held.psd1'),manifest);
+    await pause(500);
+    const menu=vscode.commands.executeCommand('poshProTools.statusBarMenu');
+    await pause(750);
+    await vscode.commands.executeCommand('notification.acceptPrimaryAction');
+    await bound(menu,'retry choice',10000);
+    report('retry',{requested:true});
+}
+async function prepareBystander() {
+    const output = new vscode.EventEmitter();
+    const rename = new vscode.EventEmitter();
+    let inputs = 0;
+    const terminal = vscode.window.createTerminal({
+        name:'PPT-sink',pty:{onDidWrite:output.event,onDidChangeName:rename.event,open(){},close(){},handleInput(){inputs++;}}
+    });
+    terminal.show(true);
+    await pause(750);
+    return {
+        async duplicate() {
+            rename.fire('PowerShell Extension');
+            await until(()=>vscode.window.terminals.find(t=>t.name === 'PowerShell Extension') === terminal,'duplicate ordered first',4000);
+        },
+        async verify(ppt) {
+            for (const title of ['PowerShell Extension','PowerShell Extension (TEMP)']) {
+                rename.fire(title);
+                await pause(500);
+                check(terminal.name === title,'bystander name retained');
+                session(ppt).SendTerminalCommand('# fixture');
+                await pause(350);
+                check(inputs===0 && !terminal.exitStatus,'no delivery to bystander');
+                report('bystander',{duplicate:title==='PowerShell Extension',inputs});
+            }
+            terminal.dispose(); output.dispose(); rename.dispose();
+        }
+    };
+}
+const flag = name => path.join(__dirname,'window-'+name);
+const signal = name => fs.writeFileSync(flag(name),'ok');
+const waitForSignal = name => until(()=>fs.existsSync(flag(name)),'companion window',75000);
+async function openCompanion() {
+    const root=vscode.workspace.workspaceFolders[0].uri.fsPath;
+    await bound(vscode.commands.executeCommand('vscode.openFolder',vscode.Uri.file(path.join(path.dirname(root),'second')),true),'open companion');
+    await waitForSignal('ready');
+}
+async function checkCompanion(ppt,pid,prior) {
+    signal('ready');
+    await waitForSignal('replaced');
+    const service=session(ppt);
+    check(await mainPid('peer-after') === pid && service.status===2 && service.pipeName===prior.name,'peer retained its original session');
+    check(service.countAddWorkspaceFolder === 1,'no replay in unchanged window');
+    await checkReverse(pid);
+    const response=await bound(service.invokeMethod('ExecutePowerShell',['$PID'],false),'secondary process',10000);
+    check(Number(response.Data)===pid,'peer host still paired');
+    report('peer-ok');
+    signal('ok');
+}
 async function run(context) {
+    if (config.candidate) registerProof(context);
     const ms = vscode.extensions.getExtension('ms-vscode.powershell');
     const ppt = vscode.extensions.getExtension('ironmansoftware.powershellprotools');
     const settings = vscode.workspace.getConfiguration('terminal.integrated').inspect('enablePersistentSessions');
@@ -175,6 +334,7 @@ async function run(context) {
         const control = vscode.window.createTerminal({name:'PPT-control', shellPath:process.env.ComSpec, shellArgs:['/d','/q']});
         report('control', {pid: await bound(control.processId, 'control', 10000)});
     }
+    const bystander=config.ambiguity ? await prepareBystander() : undefined;
     const api = await bound(ms.activate(), 'Microsoft activation', 45000);
     const id = api.registerExternalExtension(context.extension.id);
     context.subscriptions.push({ dispose: () => api.unregisterExternalExtension(id) });
@@ -194,7 +354,9 @@ async function run(context) {
     await observeOptions(api, ms, version, 'before');
     let initial;
     if (config.debug) initial = await verifyResolver(ms,id,pid,'initial');
+    let prior;
     if (ppt && pid) {
+        if (bystander) await bystander.duplicate();
         const activation = waiting || ppt.activate();
         if (enabled && config.mode === 'guarded') {
             let resolved = false;
@@ -204,11 +366,20 @@ async function run(context) {
             // Dismiss the notification in the test instance. Never choose Disable.
             await vscode.commands.executeCommand('notifications.clearAll');
         }
-        await bound(activation, 'product activation', 50000);
-        await pause(900);
-        report('activated', { reverse: await reverse(pid) });
+        await bound(activation, 'product activation', 75000);
+        if (config.scenario === '-retry') await retryAfterRestoringModule(ppt);
+        if (config.candidate) prior = await confirm(ppt,pid,'initial',1);
+        else {
+            await pause(900);
+            report('activated', { reverse: await reverse(pid) });
+        }
     }
-    if (phase === 'cold' && config.restart) {
+    if (bystander) await bystander.verify(ppt);
+    if (config.scenario === '-windows') {
+        if (vscode.workspace.workspaceFolders[0].name === 'second') return checkCompanion(ppt,pid,prior);
+        await openCompanion();
+    }
+    if ((phase === 'cold' || (config.candidate && phase === 'relaunch')) && config.restart) {
         if (!ppt) {
             const prefix = vscode.window.createTerminal({name:'PowerShell Extension (control)', shellPath:process.env.ComSpec, shellArgs:['/d','/q']});
             report('prefix', {pid: await bound(prefix.processId, 'prefix')});
@@ -217,8 +388,15 @@ async function run(context) {
         await bound(api.waitUntilStarted(id), 'restarted Microsoft');
         await pause(1000);
         const next = await mainPid('session');
-        report('replaced', { changed: next !== pid, previous: await reverse(pid), current: await reverse(next) });
         if (next === pid) throw new Error('Restart did not replace the session');
+        if (config.candidate) {
+            await confirm(ppt,next,'replacement',2,prior);
+            report('recovered',{changed:true});
+            if (config.scenario === '-windows') {
+                signal('replaced');
+                await waitForSignal('ok');
+            }
+        } else report('replaced',{changed:true,previous:await reverse(pid),current:await reverse(next)});
         await observeOptions(api, ms, await api.getPowerShellVersionDetails(id), 'replacement');
         if (config.debug) {
             const paired = await verifyResolver(ms,id,next,'replacement');

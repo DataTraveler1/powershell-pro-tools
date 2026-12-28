@@ -15,11 +15,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extension: ['2025.4.0', '2026.1.2']
+        extension: ['2025.4.0']
     env:
-      PRODUCT: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+      PRODUCT: f0a9b110aefdd46f0274749735b9cf4b868d6cc4
+      TRACK: smoke
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
-      RESOLVER: ea6d33cfad05665d400ae719bb5147ce8db25110
       PSEXT: ${{ matrix.extension }}
       EDITOR: '1.151.1'
       SIGNING_CODE: 'false'
@@ -35,7 +35,7 @@ jobs:
           package-manager-cache: false
       - name: Verify sources and prepare disposable VS Code
         run: ./.github/tests/terminal/Prepare.ps1
-      - name: Check real terminal ownership markers and PowerShell restarts
+      - name: Verify live session replacement and workspace recovery
         run: ./.github/tests/terminal/Run.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

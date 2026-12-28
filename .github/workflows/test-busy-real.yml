@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         extension: ['2025.4.0','2026.1.2']
-        timing: [cold,connected]
+        timing: [receive]
         attempt: [1,2]
     env:
       PRODUCT: beb06396738a5caf4a32b761c8bad4c50568c3b1

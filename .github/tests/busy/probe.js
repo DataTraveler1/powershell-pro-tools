@@ -11,6 +11,7 @@ const file = name => path.join(cfg.signals,name);
 const quote = text => "'" + text.replaceAll("'","''") + "'";
 const stamp = '[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()';
 const cold = cfg.timing==='cold';
+const receive = cfg.timing==='receive';
 const idle = cfg.mode==='idle';
 let step='preflight';
 function report(event,data={}) {
@@ -47,10 +48,11 @@ function tag(name,kind) {
 }
 const sentinel='[IO.File]::AppendAllText('+quote(file('proof'))+',"$PID|$(' + stamp + ')"+[Environment]::NewLine)';
 const release='[void]0';
-function workload() {
+function workload(job) {
     const read=[
         "$answer=Read-Host 'Fixture'",
         "$category=if ($answer -ceq "+quote(sentinel)+") {'sentinel'} elseif ($answer -ceq "+quote(release)+") {'release'} "+
+        (receive?"elseif ($answer -ceq "+quote('Receive-Job -Id '+job.Id)+") {'receive'} ":"")+
         "elseif ($answer -like 'Import-Module *PowerShellProTools.VSCode.psd1*') {'bridge'} "+
         "elseif ($answer -like 'Import-Module *PowerShellProTools.psd1*') {'tools'} "+
         "elseif ($answer -like 'Start-PoshToolsServer *') {'server'} "+
@@ -110,13 +112,27 @@ async function run(context) {
         fs.writeFileSync(path.join(ppt.extensionPath,'verified.pid'),String(pid),{flag:'wx'});
         return bounded(ppt.activate(),65000);
     }
-    let service,activation,selection;
+    let service,activation,selection,job;
     if (!cold) {
         step='connected activation';
         service=await activate();
         check(service?.processId===pid && service.session.terminal===terminal,'initial connection');
         send(tag('connected','connected'));
         check(await waitFor(()=>record('connected'),8000) && Number(record('connected')[0])===pid,'connected-pid');
+    }
+    async function getJob() {
+        const jobs=await bounded(service.GetJobs(),8000);
+        check(jobs?.length===1 && jobs[0].Name==='BusyFixture' && jobs[0].State==='Completed' &&
+            Number.isSafeInteger(jobs[0].Id) && jobs[0].Id>0 && typeof jobs[0].HasMoreData==='boolean','job identity');
+        return jobs[0];
+    }
+    if (receive) {
+        step='prepare job';
+        send('Start-ThreadJob -Name BusyFixture -ScriptBlock { $true } | Wait-Job -Timeout 6 | Out-Null; '+tag('job','prepared'));
+        check(await waitFor(()=>record('job'),10000) && Number(record('job')[0])===pid,'job-pid');
+        job=await getJob();
+        check(job.HasMoreData,'job data');
+        report('job',{pending:true});
     }
     let starts=0,ends=0;
     context.subscriptions.push(
@@ -125,7 +141,7 @@ async function run(context) {
     );
     if (!idle) {
         step='begin workload';
-        const script=workload();
+        const script=workload(job);
         if (cfg.mode==='selection') {
             // Plain text avoids activating the candidate on a PowerShell document.
             const document=await vscode.workspace.openTextDocument({language:'plaintext',content:script});
@@ -147,7 +163,8 @@ async function run(context) {
     if (cold) activation=activate();
     else {
         check(service.processId===pid && service.session.terminal===terminal,'connected target');
-        service.SendTerminalCommand(sentinel,true);
+        if (receive) await bounded(vscode.commands.executeCommand('jobView.receive',{job}),4000);
+        else service.SendTerminalCommand(sentinel,true);
     }
     let released=false;
     if (cfg.mode==='prompt' && !await waitFor(()=>record('finish'),6500)) {
@@ -191,6 +208,15 @@ async function run(context) {
     }
     const reverseState=await reverse(pid);
     requireTarget();
+    if (receive) {
+        const final=await getJob();
+        check(final.Id===job.Id && sends.length===1 && sends[0].kind==='command','job target');
+        if (idle) check(connected && worker && reverseState==='ok' && !final.HasMoreData,'idle control');
+        report('result',{pid,outcome:finish?.[2]==='receive'?'consumed':final.HasMoreData?'pending':idle?'idle':'received',
+            connected,worker,reverseState,pending:final.HasMoreData,released,answer:finish?.[2],during,
+            dispatchDelay:sends[0].at-requested});
+        return;
+    }
     const consumed=finish && ['bridge','tools','server','sentinel','partial'].includes(finish[2]);
     const outcome=consumed?'consumed':cold?
         (!connected?'unconfirmed':idle?'idle':during?'sent-while-busy':'deferred'):

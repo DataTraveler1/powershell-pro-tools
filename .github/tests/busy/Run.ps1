@@ -45,7 +45,8 @@ function Invoke-Profile([string]$Mode) {
     [ordered]@{mode=$Mode;unchanged=$unchanged} | ConvertTo-Json -Compress | Add-Content -LiteralPath $report
     if (!$unchanged -or 'failure' -in $events.event -or 'result' -notin $events.event) { throw 'Observation incomplete' }
 }
-foreach ($mode in 'idle','selection','sleep','prompt') {
+$cases = if ($env:TIMING -eq 'receive') { 'idle','prompt' } else { 'idle','selection','sleep','prompt' }
+foreach ($mode in $cases) {
     Write-Host "Testing $env:PSEXT $env:TIMING $mode attempt $env:ATTEMPT"
     try { Invoke-Profile $mode }
     catch { $failed.Add($mode); Write-Warning "Incomplete observation for $mode" }

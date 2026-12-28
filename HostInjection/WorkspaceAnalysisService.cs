@@ -288,6 +288,8 @@ namespace PowerShellProTools.Host
         public string FileName { get; set; }
         public int Line { get; set; }
         public int Character { get; set; }
+        // Keep parent-linked PowerShell syntax trees inside the host.
+        [Newtonsoft.Json.JsonIgnore]
         public FunctionDefinitionAst Ast { get; set; }
         public List<ReferenceLocation> References { get; set; } = new List<ReferenceLocation>();
         public List<VariableExpressionAst> Variables { get; set; } = new List<VariableExpressionAst>();
@@ -302,6 +304,7 @@ namespace PowerShellProTools.Host
 
     public class ReferenceLocation
     {
+        [Newtonsoft.Json.JsonIgnore]
         public Ast Ast { get; set; }
         public string FileName { get; set; }
         public int Line { get; set; }

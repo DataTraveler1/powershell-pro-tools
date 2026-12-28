@@ -730,9 +730,14 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
         }
 
 
-        public void AddRemoveFolder(string root)
+        public void RemoveWorkspaceFolder(string root)
         {
             _workspaceAnalysisService.RemoveWorkspace(root);
+        }
+
+        public void AddRemoveFolder(string root)
+        {
+            RemoveWorkspaceFolder(root);
         }
 
         public IEnumerable<FunctionDefinition> GetFunctionDefinitions(string file, string root)

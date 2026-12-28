@@ -3,9 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Management.Automation.Language;
-using System.Runtime.InteropServices.ComTypes;
-using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace PowerShellProTools.Host
 {
@@ -16,31 +15,55 @@ namespace PowerShellProTools.Host
         public void AnalyzeWorkspace(string root)
         {
             var workspace = GetWorkspace(root);
-            if (workspace == null) return;
+            if (workspace != null) Refresh(workspace, null);
+        }
 
-            lock(workspace.AnalysisLock)
+        private static bool IsScript(string path)
+        {
+            var extension = Path.GetExtension(path);
+            return string.Equals(extension, ".ps1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(extension, ".psm1", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void Refresh(Workspace workspace, HashSet<string> paths)
+        {
+            lock (workspace.AnalysisLock)
             {
-                workspace.FunctionDefinitions.Clear();
-                workspace.Variables.Clear();
-                workspace.ClassDefinitions.Clear();
-
-                try
+                if (workspace.Removed) return;
+                var next = new Workspace(workspace.Root);
+                // A directory change can affect any descendant, including deleted scripts.
+                if (paths == null || paths.Any(path => !IsScript(path) || Directory.Exists(path) ||
+                    path.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase) || Workspace.Contains(path, workspace.Root) ||
+                    workspace.FunctionDefinitions.Any(f => Workspace.Contains(path, f.FileName)) ||
+                    workspace.Variables.Any(v => Workspace.Contains(path, v.FileName)) ||
+                    workspace.ClassDefinitions.Any(c => Workspace.Contains(path, c.FileName))))
                 {
-                    var directoryInfo = new DirectoryInfo(root);
-                    foreach (var script in directoryInfo.GetFiles("*.ps1", SearchOption.AllDirectories))
+                    try
                     {
-                        AnalyzeFile(workspace, script);
+                        foreach (var file in new DirectoryInfo(workspace.Root).EnumerateFiles("*", SearchOption.AllDirectories))
+                        {
+                            if (workspace.Removed) return;
+                            if (IsScript(file.Name)) AnalyzeFile(next, file);
+                        }
                     }
-
-                    foreach (var script in directoryInfo.GetFiles("*.psm1", SearchOption.AllDirectories))
+                    catch (DirectoryNotFoundException) { }
+                    catch (UnauthorizedAccessException) { return; }
+                    catch (IOException) { return; }
+                }
+                else
+                {
+                    next.FunctionDefinitions.AddRange(workspace.FunctionDefinitions.Where(f => !paths.Contains(f.FileName)));
+                    next.Variables.AddRange(workspace.Variables.Where(v => !paths.Contains(v.FileName)));
+                    next.ClassDefinitions.AddRange(workspace.ClassDefinitions.Where(c => !paths.Contains(c.FileName)));
+                    foreach (var path in paths)
                     {
-                        AnalyzeFile(workspace, script);
+                        if (workspace.Removed) return;
+                        var file = new FileInfo(path);
+                        if (file.Exists) AnalyzeFile(next, file);
                     }
                 }
-                catch
-                {
 
-                }
+                if (!workspace.Removed) workspace.Publish(next);
             }
         }
 
@@ -67,7 +90,7 @@ namespace PowerShellProTools.Host
 
             if (string.IsNullOrEmpty(text)) return;
 
-            var ast = Parser.ParseInput(text, out Token[] tokens, out ParseError[] errors);
+            var ast = Parser.ParseInput(text, file.FullName, out Token[] tokens, out ParseError[] errors);
 
             FindVariables(workspace, file, ast);
             FindFunctions(workspace, file, ast);
@@ -150,7 +173,8 @@ namespace PowerShellProTools.Host
                     functionDefinition.References.Add(refLoc);
                 }
 
-                var functionLocalVariables = funcDef.FindAll(m => m is VariableExpressionAst varAst && !workspace.Variables.Any(x => x.Name.Equals(varAst.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)), true).Cast<VariableExpressionAst>();
+                var functionLocalVariables = funcDef.FindAll(m => m is VariableExpressionAst variable &&
+                    variable.FindParent<FunctionDefinitionAst>() == funcDef, true).Cast<VariableExpressionAst>();
 
                 functionDefinition.Variables.AddRange(functionLocalVariables);
 
@@ -175,44 +199,67 @@ namespace PowerShellProTools.Host
         public IEnumerable<FunctionDefinition> GetFunctionDefinitions(string file, string root)
         {
             var workspace = GetWorkspace(root);
+            if (workspace == null) return Array.Empty<FunctionDefinition>();
             return workspace.FunctionDefinitions.Where(m => m.FileName.Equals(file, StringComparison.OrdinalIgnoreCase));
         }
 
         public Workspace AddWorkspace(string root)
         {
-            var workspace = GetWorkspace(root);
-            if (workspace != null)
+            return RegisterWorkspace(root, false);
+        }
+
+        internal Workspace RegisterWorkspace(string root, bool background)
+        {
+            Workspace workspace;
+            lock (workspaces)
             {
-                return workspace;
+                workspace = GetWorkspace(root);
+                if (workspace != null) return workspace;
+                workspace = new Workspace(root);
+                workspaces.Add(workspace);
             }
 
-            workspace = new Workspace(root);
-            workspaces.Add(workspace);
-            AnalyzeWorkspace(root);
-
+            if (background) Task.Run(() => Refresh(workspace, null));
+            else Refresh(workspace, null);
             return workspace;
         }
 
         public void AnalyzeFile(string file)
         {
-            var workspace = workspaces.FirstOrDefault(m => m.InWorkspace(file));
-            if (workspace == null) return;
+            AnalyzeFiles(new[] { file });
+        }
 
-            AnalyzeWorkspace(workspace.Root);
+        public void AnalyzeFiles(IEnumerable<string> files)
+        {
+            var paths = new HashSet<string>(files.Where(path => !string.IsNullOrEmpty(path)), StringComparer.OrdinalIgnoreCase);
+            Workspace[] roots;
+            lock (workspaces) roots = workspaces.ToArray();
+
+            foreach (var workspace in roots)
+            {
+                var changes = new HashSet<string>(paths.Where(path =>
+                    workspace.InWorkspace(path) || Workspace.Contains(path, workspace.Root)), StringComparer.OrdinalIgnoreCase);
+                if (changes.Count != 0) Refresh(workspace, changes);
+            }
         }
 
         public void RemoveWorkspace(string root)
         {
-            var workspace = GetWorkspace(root);
-            if (workspace != null)
+            lock (workspaces)
             {
+                var workspace = GetWorkspace(root);
+                if (workspace == null) return;
+                workspace.Removed = true;
                 workspaces.Remove(workspace);
             }
         }
 
         public Workspace GetWorkspace(string root)
         {
-            return workspaces.FirstOrDefault(m => m.Root.Equals(root, StringComparison.OrdinalIgnoreCase));
+            lock (workspaces)
+            {
+                return workspaces.FirstOrDefault(m => m.Root.Equals(root, StringComparison.OrdinalIgnoreCase));
+            }
         }
     }
 
@@ -270,23 +317,31 @@ namespace PowerShellProTools.Host
 
         public bool InWorkspace(string path)
         {
-            var parentUri = new Uri(Root);
-            var childUri = new DirectoryInfo(path).Parent;
-            while (childUri != null)
-            {
-                if (new Uri(childUri.FullName) == parentUri)
-                {
-                    return true;
-                }
-                childUri = childUri.Parent;
-            }
-            return false;
+            return Root.Equals(path, StringComparison.OrdinalIgnoreCase) || Contains(Root, path);
         }
 
+        internal static bool Contains(string directory, string path)
+        {
+            if (!path.StartsWith(directory, StringComparison.OrdinalIgnoreCase)) return false;
+            if (path.Length == directory.Length) return false;
+            return directory.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ||
+                path[directory.Length] == Path.DirectorySeparatorChar || path[directory.Length] == Path.AltDirectorySeparatorChar;
+        }
+
+        private sealed class Index
+        {
+            public readonly List<ClassDefinition> Classes = new List<ClassDefinition>();
+            public readonly List<FunctionDefinition> Functions = new List<FunctionDefinition>();
+            public readonly List<VariableInfo> Variables = new List<VariableInfo>();
+        }
+
+        private volatile Index index = new Index();
+        internal volatile bool Removed;
+        internal void Publish(Workspace next) => index = next.index;
         public object AnalysisLock { get; set; } = new object();
         public string Root { get; set; }
-        public List<ClassDefinition> ClassDefinitions { get; } = new List<ClassDefinition>();
-        public List<FunctionDefinition> FunctionDefinitions { get; } = new List<FunctionDefinition>();
-        public List<VariableInfo> Variables { get; } = new List<VariableInfo>();
+        public List<ClassDefinition> ClassDefinitions => index.Classes;
+        public List<FunctionDefinition> FunctionDefinitions => index.Functions;
+        public List<VariableInfo> Variables => index.Variables;
     }
 }

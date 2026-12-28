@@ -715,22 +715,21 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public void AddWorkspaceFolder(string root)
         {
-            Task.Run(() =>
-            {
-                _workspaceAnalysisService.AddWorkspace(root);
-            });
-
+            // Register before acknowledging the request so a following removal cannot be lost.
+            _workspaceAnalysisService.RegisterWorkspace(root, true);
         }
 
         public void AnalyzeWorkspaceFile(string file)
         {
-            Task.Run(() =>
-            {
-                _workspaceAnalysisService.AnalyzeFile(file);
-            });
-
+            Task.Run(() => _workspaceAnalysisService.AnalyzeFile(file));
         }
 
+        public void AnalyzeWorkspaceFiles(string paths)
+        {
+            var files = JsonConvert.DeserializeObject<string[]>(paths);
+            if (files == null) throw new ArgumentException("Expected an array of paths.", nameof(paths));
+            Task.Run(() => _workspaceAnalysisService.AnalyzeFiles(files));
+        }
 
         public void RemoveWorkspaceFolder(string root)
         {

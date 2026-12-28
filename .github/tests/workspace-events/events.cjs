@@ -114,6 +114,32 @@ async function run() {
         emit('save',{uri:files[0]});
         await pause(300);
         assert.ok(logs.some(m=>m.includes('drop this batch')));
+        sent.length=0;
+        let releaseScan;
+        reply = () => new Promise(resolve=>{releaseScan=resolve;});
+        emit('save',{uri:files[0]});
+        await pause(200);
+        emit('save',{uri:files[1]});
+        await pause(200);
+        emit('save',{uri:files[2]});
+        await pause(200);
+        assert.equal(sent.length,1);
+        reply = () => ({});
+        releaseScan({});
+        await pause(300);
+        assert.deepEqual(sent.splice(0),[
+            ['AnalyzeWorkspaceFiles',[JSON.stringify([files[0].fsPath])]],
+            ['AnalyzeWorkspaceFiles',[JSON.stringify([files[1].fsPath,files[2].fsPath])]]
+        ]);
+        result.slowScanCoalesced = true;
+        reply = () => ({Error:'Method not found: Unexpected'});
+        await assert.rejects(service.AnalyzeWorkspaceFiles(['a','b']),/Method not found: Unexpected/);
+        assert.equal(sent.length,1);
+        sent.length=0;
+        reply = () => Promise.reject(new Error('timeout'));
+        await assert.rejects(service.AnalyzeWorkspaceFiles(['a','b']),/timeout/);
+        assert.equal(sent.length,1);
+        result.fallbackOnlyWhenMissing = true;
     }
     const provider = new PowerShellRenameProvider();
     const document = { uri:files[0], fileName:files[0].fsPath, lineCount:1, version:1, getText:()=>'$a',
@@ -136,6 +162,10 @@ async function run() {
     }
     reply=()=>({});
     sent.length=0;
+    if(candidate) {
+        await provider.provideRenameEdits(document, position, 'b', {isCancellationRequested:true});
+        assert.equal(sent.length,0);
+    }
     if (candidate) emit('save',{uri:files[0]});
     subscriptions.forEach(d=>d.dispose());
     emit('save',{uri:files[1]});

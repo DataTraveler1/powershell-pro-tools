@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 10
     env:
       CONTROL: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+      PRODUCT: 44ac70759adef04d068885d008f524f7cad9e352
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

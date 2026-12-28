@@ -11,102 +11,82 @@ function Assert-Observed($condition, $description) {
 
 $templates = @(Get-ChildItem "$pack/Hosts/Console/*.cs","$pack/Hosts/Service/*.cs")
 Assert-Observed ($templates.Count -eq 7) 'seven host templates'
-$index = 0
-foreach ($template in $templates) {
-    $code = Get-Content -LiteralPath $template.FullName -Raw
-    $method = [regex]::Match($code, '(?ms)^        private static void DeleteModuleDirectory.*?^        }').Value
-    $staging = [regex]::Match($code, '(?ms)^ +var moduleZip = .*?AddValueToPathEnvVar\(modulePath\);\s+}').Value
-    $write = [regex]::Match($code, '(?ms)^        public static bool WriteResourceToFile.*?^        }').Value
-    if (!$method -or !$staging -or !$write) { throw 'Template shape changed' }
-    $staging = $staging.Replace('var modulePath =', 'modulePath =')
-    $type = "Observation$index"
-    # Compile the methods against an in-memory directory double. No host or script is run.
-    Add-Type -TypeDefinition @"
-using System;
-using System.IO;
-using System.IO.Compression;
-using System.Reflection;
-using System.Threading;
-public static class $type {
-    static class Directory {
-        public static int Calls;
-        public static bool Exists(string _) { return true; }
-        public static void Delete(string _, bool recurse) { if (recurse) Calls++; }
-    }
-    static void AddValueToPathEnvVar(string path) { throw new Exception("Unexpected resource"); }
-    $method
-    $write
-    public static int Observe() {
-        string modulePath;
-        $staging
-        DeleteModuleDirectory("fixture");
-        return Directory.Calls;
+foreach ($file in $templates) {
+    $template = Get-Content -LiteralPath $file.FullName -Raw
+    if ($template -match 'Directory.Delete|GetTempFileName|CleanupArgument' -or
+        $template -notmatch 'modules.Extract' -or $template -notmatch 'modules.Dispose') {
+        throw "Unexpected template ownership: $($file.Name)"
     }
 }
-"@
-    $before = @(Get-ChildItem -LiteralPath $temp.FullName -File).Count
-    $calls = ($type -as [type])::Observe()
-    $after = @(Get-ChildItem -LiteralPath $temp.FullName -File).Count
-    Assert-Observed ($calls -eq 1 -and $after -eq ($before + 1)) "template $index, unscoped cleanup request and unused temp file"
-    $index++
-}
-
 $assembly = [Reflection.Assembly]::LoadFrom("$pack/bin/Release/netstandard2.0/PowerShellToolsPro.Packager.dll")
-$flags = [Reflection.BindingFlags]'NonPublic, Static'
-$tool = $assembly.GetType('PowerShellToolsPro.Packager.Obfuscator', $true)
-$makeConfig = $tool.GetMethod('MakeConfigurationFile', $flags)
-$paths = foreach ($name in 'first','second') {
-    $assemblyPath = [IO.Path]::Combine($temp.FullName, "$name/sample.exe")
-    $config = $makeConfig.Invoke($null, [object[]]@($assemblyPath.PSObject.BaseObject))
-    ([xml](Get-Content -LiteralPath $config -Raw)).Obfuscator.Var | Where-Object name -eq 'OutPath' | ForEach-Object value
-}
-Assert-Observed ($paths.Count -eq 2 -and $paths[0] -eq $paths[1]) 'same-name tool outputs share a directory'
-$update = $assembly.GetType('PowerShellToolsPro.Packager.UpdateHostStage', $true)
-$versionMissing = $false
-try { $null = $update.GetMethod('GetVersion', $flags).Invoke($null, @()) }
-catch { $versionMissing = $_.Exception.GetBaseException() -is [IO.FileNotFoundException] }
-Assert-Observed $versionMissing 'alternate host resource lookup failed'
-Assert-Observed ($assembly.GetManifestResourceNames() -ccontains 'PowerShellToolsPro.Packager.poshtools.version.txt') 'version resource present'
-
-# Isolate the transfer routine from version lookup, the network and real caches.
-$code = Get-Content -LiteralPath "$pack/UpdateHostStage.cs" -Raw
-$transfer = [regex]::Match($code, '(?ms)^        private async Task DownloadHostAsync.*?^        }').Value
-$transfer = $transfer.Replace('private async', 'public async').Replace('Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)', 'Path.GetTempPath()')
-if (!$transfer -or $transfer.Contains('Environment.GetFolderPath')) { throw 'Unexpected transfer body' }
-Add-Type -TypeDefinition @"
-using System;
-using System.IO;
-using System.IO.Compression;
-using System.Threading.Tasks;
-public class Transfer {
-    string GetVersion() { return "fixture"; }
-    public string Error;
-    void WriteErrorMessage(string message) { Error = message; }
-    Task DownloadFileAsync(string url, string path) { throw new IOException("Controlled failure"); }
-    static class File {
-        public static int Calls;
-        public static bool Exists(string _) { return true; }
-        public static void Delete(string _) { Calls++; }
+$fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'packaging fixtures')
+$module = New-Item -ItemType Directory -Path "$fixture/EmbeddedFixture"
+$source = Join-Path $fixture 'Application.ps1'
+$env:PPT_REPORT = $fixture.FullName
+Set-Content -LiteralPath "$module/EmbeddedFixture.psm1" -Value 'function Get-Fixture { "embedded" }'
+Set-Content -LiteralPath $source -Value @'
+$ErrorActionPreference = 'Stop'
+Import-Module EmbeddedFixture
+$location = (Get-Module EmbeddedFixture).ModuleBase
+if ($env:PPT_RETAIN) { [IO.File]::WriteAllText("$location\other.txt", 'preserve') }
+[IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", (Get-Fixture) + '|' + $location)
+'@
+function New-FixtureHost([string]$Name, [switch]$Empty, [switch]$Service, [switch]$Core) {
+    $dest = Join-Path $fixture $Name
+    $compiler = [PowerShellToolsPro.Packager.Compiler]::new()
+    $compiler.add_BuildOutput({ param($sender, $line) if ($line -match 'error |Failed to build') { Write-Host $line } })
+    $stage = [PowerShellToolsPro.Packager.StageResult]::new($source, $true)
+    $config = [PowerShellToolsPro.Packager.Config.PackageConfig]::new()
+    $config.DotNetVersion = 'net472'
+    if ($Service) { $config.PackageType = 'Service'; $config.ServiceName = 'Probe'; $config.ServiceDisplayName = 'Probe' }
+    if ($Core) { $config.DotNetVersion = 'net11.0'; $config.PowerShellVersion = '7.7.1' }
+    if (!$Empty) {
+        $entry = [PowerShellToolsPro.Packager.ModuleInfo]::new()
+        $entry.Name = 'EmbeddedFixture'
+        $entry.ModuleBase = $module.FullName
+        $list = [Collections.Generic.List[PowerShellToolsPro.Packager.ModuleInfo]]::new()
+        $list.Add($entry)
+        $stage.Data['Modules'] = $list
     }
-    $transfer
-    public int Requests() { return File.Calls; }
+    $exe = $compiler.BuildSingleFileExecutable($stage, $dest, $config, $source)
+    Assert-Observed (Test-Path -LiteralPath $exe -PathType Leaf) "compiled $Name"
+    return $exe
 }
-"@
-$probe = [Transfer]::new()
-$probe.DownloadHostAsync().GetAwaiter().GetResult()
-Assert-Observed ($probe.Error -match 'Controlled failure' -and $probe.Requests() -eq 1) 'cleanup requested after failed transfer'
-Assert-Observed (Test-Path -LiteralPath "$env:TEMP/IronmanPowerShellHost/fixture") 'incomplete cache directory survives failed transfer'
-
-# Stop at the first directory creation. No actual publish, file deletion or installation.
-$observations = [Collections.Generic.List[string]]::new()
-function Import-Module { param($Name, $RequiredVersion, [switch]$PassThru, $ErrorAction) 'fixture' }
-function Install-Module { throw 'Unexpected install' }
-function dotnet { $global:LASTEXITCODE = 17 }
-function Remove-Item { $observations.Add('remove') }
-function New-Item { throw 'Reached directory creation' }
-$original = Get-Location
-try { & "$pack/../PowerShellToolsPro.Cmdlets/build.ps1" -OutputDirectory $temp.FullName }
-catch { if ($_.Exception.Message -ne 'Reached directory creation') { throw } }
-finally { if ((Get-Location).Path -ne $original.Path) { Pop-Location } }
-$global:LASTEXITCODE = 0
-Assert-Observed ($observations.Count -eq 1 -and $observations[0] -eq 'remove') 'output cleanup requested even after failed publish'
+function Start-Fixture([string]$Executable) {
+    $folder = Split-Path $Executable
+    $id = [guid]::NewGuid().ToString('N')
+    Start-Process -FilePath $Executable -WindowStyle Hidden -WorkingDirectory $folder -PassThru -RedirectStandardError "$folder/$id.err" -RedirectStandardOutput "$folder/$id.out"
+}
+function Read-Fixture($Process) {
+    if (!$Process.WaitForExit(60000)) { $Process.Kill($true); throw 'Fixture deadline' }
+    $record = Join-Path $fixture "$($Process.Id).txt"
+    if ($Process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $record)) {
+        Get-ChildItem -LiteralPath $fixture -Filter '*.err' -Recurse | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
+        throw "Fixture exit $($Process.ExitCode)"
+    }
+    $status,$location = (Get-Content -LiteralPath $record -Raw).Split('|')
+    Assert-Observed ($status -eq 'embedded' -and $location.StartsWith($temp.FullName + '\')) 'module loaded from isolated temp'
+    return $location
+}
+$exe = New-FixtureHost 'framework'
+$one = Start-Fixture $exe
+$two = Start-Fixture $exe
+$left = Read-Fixture $one
+$right = Read-Fixture $two
+Assert-Observed ($left -ne $right -and !(Test-Path (Split-Path $left)) -and !(Test-Path (Split-Path $right))) 'independent host cleanup'
+$env:PPT_RETAIN = 'yes'
+$third = Read-Fixture (Start-Fixture $exe)
+$env:PPT_RETAIN = $null
+Assert-Observed ((Get-Content -LiteralPath "$third/other.txt" -Raw) -eq 'preserve' -and !(Test-Path "$third/EmbeddedFixture.psm1")) 'unowned bystander preserved'
+$empty = New-FixtureHost 'empty' -Empty
+$program = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($empty))
+$loader = $program.GetType('PowerShellToolsPro.Packager.ConsoleHost.ModuleDirectory', $true)
+$instance = [Activator]::CreateInstance($loader, $true)
+$before = @(Get-ChildItem -LiteralPath $temp.FullName).Count
+$instance.Extract('absent')
+$instance.Dispose()
+Assert-Observed (!$instance.Location -and $before -eq @(Get-ChildItem -LiteralPath $temp.FullName).Count) 'absent modules create no file or directory'
+$null = New-FixtureHost 'service' -Service
+$coreExe = New-FixtureHost 'core' -Core
+$corePath = Read-Fixture (Start-Fixture $coreExe)
+Assert-Observed (!(Test-Path -LiteralPath "$corePath/EmbeddedFixture.psm1")) 'core fixture module removed'

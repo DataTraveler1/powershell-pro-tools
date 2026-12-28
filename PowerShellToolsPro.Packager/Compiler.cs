@@ -358,6 +358,7 @@ namespace PowerShellToolsPro.Packager
             host = host.Replace("HighDpiSetting", config.HighDpiSupport.ToString().ToLower());
             host = host.Replace("HideConsoleWindowSwitch", config.HideConsoleWindow.ToString().ToLower());
 
+            host += Environment.NewLine + GetResourceContent("PowerShellToolsPro.Packager.Hosts.ModuleDirectory.cs");
             File.WriteAllText(Path.Combine(tempDirectory, "ConsolePowerShellHost.cs"), host, Encoding.UTF8);
         }
 

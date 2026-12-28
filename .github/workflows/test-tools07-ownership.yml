@@ -7,7 +7,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   SIGNING_CODE: 'false'
-  SOURCE: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+  SOURCE: d3a1ae503f4122070df6245846079dce18b19750
 jobs:
   stage:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
@@ -31,5 +31,7 @@ jobs:
           dotnet restore --locked-mode
           git diff --exit-code -- packages.lock.json
           dotnet build -c Release --no-restore -p:SignAssembly=false
+      - name: Check output ownership without invoking external build tools
+        run: ./.github/tests/ownership/Cmdlets.ps1
       - name: Exercise isolated staging contracts
         run: ./.github/tests/ownership/Check.ps1

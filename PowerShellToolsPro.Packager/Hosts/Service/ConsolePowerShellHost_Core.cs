@@ -8,10 +8,8 @@ using System.Runtime.InteropServices;
 using System;
 using System.ComponentModel;
 using System.Text;
-using System.IO.Compression;
 using System.ServiceProcess;
 using System.Diagnostics;
-using System.Threading;
 using System.Security.Cryptography;
 
 
@@ -19,26 +17,13 @@ namespace PowerShellToolsPro.Packager.ConsoleHost
 {
 	class Program
 	{
-        private const string CleanupArgument = "--poshtools-cleanup";
-
         static void Main(string[] args)
 		{
-            if (args.Length == 2 && args[0] == CleanupArgument)
-            {
-                DeleteModuleDirectory(args[1]);
-                return;
-            }
-
-            string modulePath = string.Empty;
+            var modules = new ModuleDirectory();
             try
             {
-                var moduleZip = Path.GetTempFileName();
-                modulePath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-                if (WriteResourceToFile("//FileName.Modules.zip", moduleZip))
-                {
-                    ZipFile.ExtractToDirectory(moduleZip, modulePath);
-                    AddValueToPathEnvVar(modulePath);
-                }
+                modules.Extract("//FileName.Modules.zip");
+                if (modules.Location != null) AddValueToPathEnvVar(modules.Location);
 
                 String script;
                 using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("//FileName.script.ps1"))
@@ -81,8 +66,7 @@ namespace PowerShellToolsPro.Packager.ConsoleHost
             }
             finally
             {
-                if (!string.IsNullOrEmpty(modulePath))
-                    ScheduleModuleDirectoryCleanup(modulePath);
+                modules.Dispose();
             }
         }
 
@@ -107,72 +91,11 @@ namespace PowerShellToolsPro.Packager.ConsoleHost
         }
 #endif
 
-        public static bool WriteResourceToFile(string resourceName, string fileName)
-        {
-            using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
-            {
-                if (resource == null) return false;
-
-                using (var file = new FileStream(fileName, FileMode.Create, FileAccess.Write))
-                {
-                    resource.CopyTo(file);
-                }
-
-                return true;
-            }
-        }
-
         public static void AddValueToPathEnvVar(string path)
         {
             var pathvar = Environment.GetEnvironmentVariable("PSModulePath");
             pathvar += ";" + path;
             Environment.SetEnvironmentVariable("PSModulePath", pathvar);
-        }
-
-        private static void ScheduleModuleDirectoryCleanup(string directory)
-        {
-            if (!Directory.Exists(directory))
-            {
-                return;
-            }
-
-            var cleanup = new Process();
-            cleanup.StartInfo = new ProcessStartInfo();
-            cleanup.StartInfo.UseShellExecute = false;
-            cleanup.StartInfo.CreateNoWindow = true;
-            cleanup.StartInfo.FileName = Process.GetCurrentProcess().MainModule.FileName;
-            cleanup.StartInfo.Arguments = CleanupArgument + " " + QuoteArgument(directory);
-            cleanup.Start();
-        }
-
-        private static void DeleteModuleDirectory(string directory)
-        {
-            for (var retry = 0; retry < 30; retry++)
-            {
-                if (!Directory.Exists(directory))
-                {
-                    return;
-                }
-
-                try
-                {
-                    Directory.Delete(directory, true);
-                    return;
-                }
-                catch (IOException)
-                {
-                    Thread.Sleep(1000);
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    Thread.Sleep(1000);
-                }
-            }
-        }
-
-        private static string QuoteArgument(string argument)
-        {
-            return "\"" + argument.Replace("\"", "\\\"") + "\"";
         }
 
         public static string ReplaceString(string str, string oldValue, string newValue, StringComparison comparison)

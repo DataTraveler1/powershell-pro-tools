@@ -15,10 +15,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extension: ['2025.4.0']
+        include:
+          - { extension: '2025.4.0', track: focus, keep: true, shard: 1 }
+          - { extension: '2026.1.2', track: preview, keep: true, shard: 1 }
+          - { extension: '2025.4.0', track: repeat, keep: true, shard: 1 }
+          - { extension: '2025.4.0', track: repeat, keep: false, shard: 1 }
+          - { extension: '2026.1.2', track: repeat, keep: true, shard: 1 }
+          - { extension: '2026.1.2', track: repeat, keep: false, shard: 1 }
+          - { extension: '2025.4.0', track: repeat, keep: true, shard: 2 }
+          - { extension: '2025.4.0', track: repeat, keep: false, shard: 2 }
+          - { extension: '2026.1.2', track: repeat, keep: true, shard: 2 }
+          - { extension: '2026.1.2', track: repeat, keep: false, shard: 2 }
+          - { extension: '2025.4.0', track: repeat, keep: true, shard: 3 }
+          - { extension: '2025.4.0', track: repeat, keep: false, shard: 3 }
+          - { extension: '2026.1.2', track: repeat, keep: true, shard: 3 }
+          - { extension: '2026.1.2', track: repeat, keep: false, shard: 3 }
+          - { extension: '2025.4.0', track: repeat, keep: true, shard: 4 }
+          - { extension: '2025.4.0', track: repeat, keep: false, shard: 4 }
+          - { extension: '2026.1.2', track: repeat, keep: true, shard: 4 }
+          - { extension: '2026.1.2', track: repeat, keep: false, shard: 4 }
+          - { extension: '2025.4.0', track: repeat, keep: true, shard: 5 }
+          - { extension: '2025.4.0', track: repeat, keep: false, shard: 5 }
+          - { extension: '2026.1.2', track: repeat, keep: true, shard: 5 }
+          - { extension: '2026.1.2', track: repeat, keep: false, shard: 5 }
     env:
-      PRODUCT: 035ffc2f39e231c021293476c9629e474f6c31ee
-      TRACK: smoke
+      PRODUCT: f6a0935083864e7cbb7b09df78bf5eb274e1a5ab
+      TRACK: ${{ matrix.track }}
+      KEEP: ${{ matrix.keep }}
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
       PSEXT: ${{ matrix.extension }}
       EDITOR: '1.151.1'
@@ -40,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: terminal-${{ matrix.extension }}
+          name: terminal-${{ matrix.extension }}-${{ matrix.track }}-${{ matrix.keep }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

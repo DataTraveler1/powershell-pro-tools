@@ -144,8 +144,8 @@ if ($env:TRACK -eq 'startup') {
     Test-TerminalCase observed $true -Restart -Scenario '-windows'
     Test-TerminalCase observed $true -Restart -Scenario '-manual'
     Test-TerminalCase observed $true -Restart -Scenario '-hidden'
-    Test-TerminalCase exact $false -Restart -Override
-    Test-TerminalCase exact $true -Restart -Override
+    Test-TerminalCase exact $false -Restart -Cycle -Override
+    Test-TerminalCase exact $true -Restart -Cycle -Override
 } elseif ($env:TRACK -eq 'preview') {
     Test-TerminalCase observed $true -Restart -Cycle
     Test-TerminalCase observed $false -Restart -Cycle

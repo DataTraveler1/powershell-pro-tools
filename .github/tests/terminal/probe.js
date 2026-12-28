@@ -40,7 +40,7 @@ async function mainPid(event) {
     return matches[0].pid;
 }
 // Same reverse request as the single-terminal Node fixture, sent to the live editor.
-function reverse(pid, token) {
+function reverse(pid, token, send) {
     return new Promise(resolve => {
         const socket = net.connect('\\\\.\\pipe\\PPTPipeCode' + pid);
         let text = '';
@@ -51,7 +51,9 @@ function reverse(pid, token) {
             resolve(result);
         }
         socket.on('error', e => finish(e.code));
-        socket.on('connect', () => socket.write(JSON.stringify(token ? {
+        socket.on('connect', () => socket.write(JSON.stringify(send ? {
+            type:'vscode.Terminal.sendText',args:{name:send,text:'# fixture',addNewLine:false}
+        } : token ? {
             protocol:'vscode-api', id:'ack', operation:'invoke', target:{path:['commands']},
             member:'executeCommand', arguments:[{kind:'primitive',value:'fixture.ack'}, {kind:'primitive',value:token}]
         } : {
@@ -62,6 +64,7 @@ function reverse(pid, token) {
         socket.on('end', () => {
             try {
                 const reply = JSON.parse(text);
+                if (send) return finish(text === '{}' ? 'ok' : 'invalid');
                 if (token) return finish(reply.id === 'ack' && reply.success && reply.result.value === true ? 'ok' : 'invalid');
                 finish(reply.id === 'version' && reply.success && reply.result.value === vscode.version ? 'ok' : 'invalid');
             } catch { finish('invalid'); }
@@ -143,7 +146,14 @@ async function checkDebugger(api, ms, id, pid, temporary, ppt) {
         report('debug-role',{temporary,found,matched,exposesPid,main:observed === pid});
         await observeOptions(api, ms, details, label);
         const selected = ppt ? session(ppt).session?.pid === pid && session(ppt).status === 2 : await verifyResolver(ms,id,pid,label);
-        if (ppt) await checkReverse(pid);
+        if (ppt) {
+            let blocked=false;
+            try { session(ppt).SendTerminalCommand('# fixture'); }
+            catch (error) { blocked=/debug/i.test(error.message); }
+            report('debug-input',{temporary,blocked});
+            check(blocked,'input blocked while debugging');
+            await checkReverse(pid);
+        }
         for (let attempt=0;attempt<160 && !finished;attempt++) await pause(125);
         report('debug-end',{temporary,finished,selected});
         return found && (observed === pid) !== temporary && selected && finished;
@@ -274,6 +284,26 @@ async function retryAfterRestoringModule(ppt) {
     await bound(menu,'retry choice',10000);
     report('retry',{requested:true});
 }
+async function verifyNamedSinks(pid) {
+    const output=new vscode.EventEmitter();
+    const counts=[0,0];
+    const sinks=['Fixture Console','fixture console'].map((name,index)=>vscode.window.createTerminal({
+        name,pty:{onDidWrite:output.event,open(){},close(){},handleInput(){counts[index]++;}}
+    }));
+    for (const sink of sinks) sink.show(true);
+    await pause(750);
+    check(await reverse(pid,null,'Fixture Console') === 'ok','duplicate terminal response');
+    await pause(500);
+    check(!counts[0] && !counts[1],'ambiguous terminal receives no input');
+    sinks[1].dispose();
+    await until(()=>!vscode.window.terminals.includes(sinks[1]),'duplicate terminal closed',5000);
+    check(await reverse(pid,null,'Fixture Console') === 'ok','unique terminal response');
+    await until(()=>counts[0]>0,'unique terminal delivery',3000);
+    check(counts[0]===1 && !counts[1],'single delivery to unique terminal');
+    report('terminal-text',{ambiguous:0,unique:counts[0]});
+    sinks[0].dispose();
+    output.dispose();
+}
 async function prepareBystander() {
     const output = new vscode.EventEmitter();
     const rename = new vscode.EventEmitter();
@@ -387,7 +417,10 @@ async function run(context) {
             report('activated', { reverse: await reverse(pid) });
         }
     }
-    if (bystander) await bystander.verify(ppt);
+    if (bystander) {
+        await bystander.verify(ppt);
+        await verifyNamedSinks(pid);
+    }
     if (config.debug && ppt) {
         check(await checkDebugger(api,ms,id,pid,false,ppt),'main debugger');
         check(await checkDebugger(api,ms,id,pid,true,ppt),'temporary debugger');

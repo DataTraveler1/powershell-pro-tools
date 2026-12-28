@@ -7,6 +7,7 @@ $root = $env:RUNNER_TEMP
 $null = New-Item -ItemType Directory "$root/reports"
 $ProgressPreference = 'SilentlyContinue'
 $versions = @{
+    '2025.0.0' = @{ size=21763021; hash='a82d5f7524ad38cfac348b6a448ae9cb80541c4fbd5c0548a2e6d4a5ee4f3690' }
     '2025.4.0' = @{ size=20672771; hash='458eef45b6110e3d9867d23943b843ca4a9d0d96d1672db5ad156bc178f6b283' }
     '2026.1.2' = @{ size=20830854; hash='63109b41e76fc9df07b8a3ed75b4e0d35251e3c0c8100ef7d93efe16d753bd4b'; suffix='-preview' }
 }

@@ -130,7 +130,10 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-if ($env:TRACK -eq 'startup') {
+if ($env:TRACK -eq 'minimum') {
+    Test-TerminalCase exact $true -Restart
+    Test-TerminalCase observed $true -Restart
+} elseif ($env:TRACK -eq 'startup') {
     Test-TerminalCase observed $true
 } elseif ($env:TRACK -eq 'smoke') {
     Test-TerminalCase observed $true -Restart -Cycle

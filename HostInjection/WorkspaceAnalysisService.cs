@@ -294,6 +294,7 @@ namespace PowerShellProTools.Host
         [Newtonsoft.Json.JsonIgnore]
         public FunctionDefinitionAst Ast { get; set; }
         public List<ReferenceLocation> References { get; set; } = new List<ReferenceLocation>();
+        [Newtonsoft.Json.JsonIgnore]
         public List<VariableExpressionAst> Variables { get; set; } = new List<VariableExpressionAst>();
     }
 

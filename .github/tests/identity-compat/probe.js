@@ -72,9 +72,10 @@ async function run(context) {
     check(same,'debug host');
     step = 'busy command';
     events.writes.length=0;
-    try { established.SendTerminalCommand('fixture',false); } catch {}
-    report('established',{requests:events.writes.length,active:!!vscode.debug.activeDebugSession});
-    check(events.writes.every(w=>w.terminal===vscode.window.terminals.find(t=>t.name==='PowerShell Extension')),'wrong command recipient');
+    let rejected = false;
+    try { established.SendTerminalCommand('fixture',false); } catch (error) { rejected=/debugging/.test(error.message); }
+    report('established',{requests:events.writes.length,active:!!vscode.debug.activeDebugSession,rejected});
+    check(rejected && !events.writes.length && !!vscode.debug.activeDebugSession,'debugging input');
     closeService(established);
     events.writes.length=0;
     step = 'busy activation';
@@ -92,7 +93,8 @@ async function run(context) {
     const debug = events.writes.filter(w=>w.debug).length;
     const total = events.writes.length;
     trace('dispatch',{moment:'debug',total,debug,unrelated,connected:pending.status===SessionStatus.Connected});
-    check(!unrelated && (total===3 || total===0),'dispatch');
+    check(!unrelated && !debug && total===(modern?3:0),'dispatch');
+    check((pending.status===SessionStatus.Connected)===modern,'resume');
     closeService(pending);
     await phase('idle');
     report('done');

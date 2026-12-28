@@ -20,7 +20,7 @@ jobs:
           - {editor: '1.151.1', extension: '2024.4.0'}
           - {editor: '1.151.1', extension: '2025.0.0'}
     env:
-      PRODUCT: f0a9b110aefdd46f0274749735b9cf4b868d6cc4
+      PRODUCT: 88efa1afb7a1caf8e3eacc6e7acea1822cdcee0e
       SIGNING_CODE: 'false'
       PSEXT: ${{ matrix.extension }}
       EDITOR: ${{ matrix.editor }}

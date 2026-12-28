@@ -29,6 +29,8 @@ export class PowerShellService {
     private attempt: Promise<void>;
     private generation = 0;
     private disposed = false;
+    private readonly debuggers = new Set<string>();
+    private deferred = false;
     private wakeup: ReturnType<typeof setTimeout>;
 
     get pipeName() { return this.transport?.name; }
@@ -67,7 +69,13 @@ export class PowerShellService {
 
         this.setSessionStatus(SessionStatus.Initializing);
         // Observe replacement before asking Microsoft PowerShell to start.
+        this.trackDebugger(vscode.debug.activeDebugSession);
         context.subscriptions.push(this,
+            vscode.debug.onDidStartDebugSession(session => this.trackDebugger(session)),
+            vscode.debug.onDidTerminateDebugSession(session => {
+                this.debuggers.delete(session.id);
+                if (this.deferred && !this.debuggers.size && !this.disposed) this.scheduleReconnect();
+            }),
             vscode.window.onDidCloseTerminal(terminal => {
                 if (terminal === this.session?.terminal) this.connectionLost(this.transport?.reverse);
             }),
@@ -79,6 +87,22 @@ export class PowerShellService {
                     this.scheduleReconnect();
                 }
             }));
+    }
+
+    private trackDebugger(session: vscode.DebugSession) {
+        if (session?.type.toLowerCase() === "powershell") this.debuggers.add(session.id);
+    }
+
+    private get debugging() {
+        return this.debuggers.size > 0 || vscode.debug.activeDebugSession?.type.toLowerCase() === "powershell";
+    }
+
+    // Startup uses the console. Do not queue input in a debugger, even when
+    // its PID is the correct one. Resume after the last PowerShell debug session.
+    private deferForDebugger() {
+        this.deferred = this.debugging;
+        if (this.deferred) Container.Log("Waiting for PowerShell debugging to finish.");
+        return this.deferred;
     }
 
     setSessionStatus(status: SessionStatus): void {
@@ -119,6 +143,7 @@ export class PowerShellService {
             const attempt = this.connect(generation, interactive).catch(error => {
                 if (generation === this.generation && !this.disposed) {
                     this.retire();
+                    if (this.status === SessionStatus.Initializing && this.deferForDebugger()) return;
                     this.setSessionStatus(SessionStatus.Failed);
                     Container.Log("PowerShell Pro Tools could not start. " + error);
                 }
@@ -213,6 +238,7 @@ export class PowerShellService {
         }
 
         this.setSessionStatus(SessionStatus.Initializing);
+        if (this.deferForDebugger()) return;
         const session = await this.identify(generation, interactive);
         this.check(generation);
         const transport = new SessionTransport(randomBytes(16).toString("hex"),
@@ -221,6 +247,10 @@ export class PowerShellService {
         this.session = session;
         await transport.reverse.init(session.pid);
         this.check(generation);
+        if (this.deferForDebugger()) {
+            this.retire();
+            return;
+        }
         if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell closed before startup.");
         const modulePath = (module: string) => {
             const relative = path.join("Modules", module, module + ".psd1");
@@ -241,7 +271,7 @@ export class PowerShellService {
         Container.FinishInitialize();
         this.ready();
         Container.Log("Connected to the PowerShell session.");
-        if (load().clearScreenAfterLoad) this.SendTerminalCommand("Clear-Host");
+        if (!this.debugging && load().clearScreenAfterLoad) this.SendTerminalCommand("Clear-Host");
     }
 
     async InvokePowerShell(command: string): Promise<any> {
@@ -644,6 +674,7 @@ export class PowerShellService {
 
     SendTerminalCommand(command: string, addNewLine = true) {
         if (!this.processId) throw new Error("PowerShell Pro Tools is not connected.");
+        if (this.debugging) throw new Error("Wait for PowerShell debugging to finish before sending console input.");
         this.session.terminal.sendText(command, addNewLine);
     }
 }

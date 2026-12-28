@@ -1,7 +1,7 @@
 name: Compare applied PowerShell rename edits
 on:
   push:
-    branches: [test/tools07-rename]
+    branches: [test/tools07-rename-compat]
 permissions:
   contents: read
 defaults:
@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - revision: 2360975833a2607f646e80ccf8b3389fe1d7c54c
+          - revision: 61ce35233b413fa0b539889db643c92afc1011f6
             fixed: 'no'
             label: control
-          - revision: 61ce35233b413fa0b539889db643c92afc1011f6
+          - revision: 36f53f247dd760551dac66a54d4e5f05f52e4abe
             fixed: 'yes'
             label: candidate
     env:

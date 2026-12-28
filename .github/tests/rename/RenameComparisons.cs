@@ -66,8 +66,18 @@ public class RenameComparisons
             ("invalid-name", "$a=1; $a", 0,1,"b; foo", "$a=1; $a"),
             ("new-name-braces", "$a=1; $a",0,1,"${b}", "$b=1; $b"),
             ("multi-line","function\nf {}\nf",2,0,"g","function\ng {}\ng"),
-            ("command-keyword","function f {}\nf",1,0,"if","function f {}\nf")
+            ("command-keyword","function f {}\nf",1,0,"if","function f {}\nf"),
+            ("splat-hyphen","$a=@{}; Get-ChildItem @a",0,1,"${item-name}", "$a=@{}; Get-ChildItem @a"),
+            ("bare-hyphen","$a=1; $a",0,1,"item-name", "$a=1; $a"),
+            ("broken-braces","$a=1; $a",0,1,"${b}; foo", "$a=1; $a"),
+            ("scope-hyphen","$script:a=1; $script:a",0,8,"${script:item-name}", "${script:item-name}=1; ${script:item-name}"),
+            ("case-function","function f {}; f",0,9,"F","function F {}; F"),
+            ("case-collision","$a=1; $B=2",0,1,"b","$a=1; $B=2"),
+            ("unrelated-parameter","$a=1; & { param($b) $b }; $a",0,1,"b","$b=1; & { param($b) $b }; $b"),
+            ("unrelated-function","$a=1; function f { $b }; $a",0,1,"b","$b=1; function f { $b }; $b"),
+            ("parameter-collision","& { param($a,$b) $a }",0,11,"b","& { param($a,$b) $a }")
         };
+        if(!Fixed) cases=cases.Take(26).ToArray();
         var failures = new List<string>();
         var results = new List<object>();
         foreach(var (name, content, line, character, newName, expected) in cases)
@@ -93,7 +103,7 @@ public class RenameComparisons
                 applied=applied.Remove(start,end-start).Insert(start,edit.Content);
             }
             Parser.ParseInput(applied,out _,out var after);
-            var ok=applied==expected && errors.Length==0 && after.Length==0;
+            var ok=applied==expected && (content!=expected || edits.Length==0) && errors.Length==0 && after.Length==0;
             if(!ok) failures.Add(name);
             results.Add(new {name,content,newName,applied,expected,ok,errors=errors.Select(e=>e.Message),after=after.Select(e=>e.Message),
                 tokens=tokens.Select(t=>new {kind=t.Kind.ToString(),t.Text}),edits});
@@ -103,14 +113,13 @@ public class RenameComparisons
         File.WriteAllText(Path.Combine(output,"rename.json"),JsonConvert.SerializeObject(new {results,failures},Formatting.Indented));
         if(Fixed)
         {
-            foreach(var name in new[] {"variable-collision","parameter-capture","function-collision","braced-hyphen"}) Assert.Contains(name,failures);
-            Assert.Equal(4,failures.Count);
+            Assert.Equal(35,results.Count);
+            Assert.Empty(failures);
         }
         else
         {
-            foreach(var name in new[] {"bare","braces","splat","shadow","keyword-comment"}) Assert.Contains(name,failures);
-            Assert.DoesNotContain("short-name",failures);
-            Assert.DoesNotContain("function-local",failures);
+            foreach(var name in new[] {"variable-collision","parameter-capture","function-collision","braced-hyphen"}) Assert.Contains(name,failures);
+            Assert.Equal(4,failures.Count);
         }
     }
 }

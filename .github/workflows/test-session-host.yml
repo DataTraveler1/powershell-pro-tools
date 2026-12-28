@@ -1,0 +1,47 @@
+name: Test PowerShell session ownership and transport
+on:
+  push:
+    branches: [test/tools07-session-host]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+            label: original
+            fixed: 'no'
+    env:
+      PRODUCT: ${{ matrix.revision }}
+      PPT_FIXED: ${{ matrix.fixed }}
+      PSEXT: '2025.4.0'
+      EDITOR: '1.151.1'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Build locked host and verify disposable editor
+        run: ./.github/tests/session-host/Prepare.ps1
+      - name: Test real PowerShell session and pipes
+        run: ./.github/tests/session-host/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: host-${{ matrix.label }}
+          path: ${{ runner.temp }}/reports/*
+          if-no-files-found: error
+          retention-days: 14

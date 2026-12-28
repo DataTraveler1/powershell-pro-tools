@@ -1,0 +1,104 @@
+const vscode=require('vscode');
+const net=require('node:net');
+const fs=require('node:fs');
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const {randomBytes}=require('node:crypto');
+const {setTimeout:sleep}=require('node:timers/promises');
+const config=require('./case.json');
+const unique=()=>randomBytes(16).toString('hex');
+const endpoint=name=>'\\\\.\\pipe\\'+name;
+const report=(event,detail={})=>fs.appendFileSync(config.report,JSON.stringify({event,...detail})+'\n');
+const fixed=process.env.PPT_FIXED==='yes';
+async function open(name,ms=10000) {
+    const deadline=Date.now()+ms;
+    let last;
+    do {
+        try {
+            return await new Promise((resolve,reject)=>{
+                const pipe=net.connect(endpoint(name));
+                pipe.on('error', reject);
+                pipe.once('connect',()=>resolve(pipe));
+            });
+        } catch(error) {last=error; await sleep(40);}
+    } while(Date.now()<deadline);
+    throw Error('Cannot open '+name+' '+last.code);
+}
+async function invoke(name,method,args=[],legacy=!fixed) {
+    const pipe=await open(name);
+    return new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{pipe.destroy();reject(Error('Deadline: '+method));},30000);
+        let result='';
+        function finish() {
+            clearTimeout(timer);
+            pipe.end();
+            try {
+                if(!legacy) assert.ok(result.endsWith('\n'));
+                resolve(JSON.parse(Buffer.from(result.trim(),'base64').toString('utf8')));
+            } catch(error) {reject(error);}
+        }
+        pipe.setEncoding('utf8');
+        pipe.on('error',reject);
+        pipe.on('data',text=>{result+=text;if(!legacy && result.endsWith('\n')) finish();});
+        pipe.on('end',()=>{if(legacy||!result.endsWith('\n'))finish();});
+        pipe.write(Buffer.from(JSON.stringify({method,args})).toString('base64')+'\r\n');
+    });
+}
+async function run(context) {
+    const ms=vscode.extensions.getExtension('ms-vscode.powershell');
+    const api=await ms.activate();
+    const id=api.registerExternalExtension(context.extension.id);
+    context.subscriptions.push({dispose:()=>api.unregisterExternalExtension(id)});
+    await api.waitUntilStarted(id);
+    const terminals=vscode.window.terminals;
+    assert.equal(terminals.length,1);
+    const terminal=terminals[0];
+    assert.equal(terminal.name,'PowerShell Extension');
+    const pid=await terminal.processId;
+    assert.ok(pid>0);
+    const reverse='PPTPipeCode'+pid;
+    const home=process.env.RUNNER_TEMP.replaceAll("'","''");
+    const manifest=home+'/host/PowerShellProTools.VSCode.psd1';
+    const marker=home+'/owner.json';
+    terminal.sendText("Import-Module '"+manifest+"'; @{ pid=$PID; name=$Host.Name; id=[Runspace]::DefaultRunspace.Id; instance=[Runspace]::DefaultRunspace.InstanceId }|ConvertTo-Json|Set-Content '"+marker+"'");
+    for(let i=0;i<90&&!fs.existsSync(marker);i++) await sleep(200);
+    await sleep(200);
+    const owner=JSON.parse(fs.readFileSync(marker,'utf8'));
+    report('owner',{fixed,pid,owner});
+    assert.equal(owner.pid,pid);
+    async function start(legacy=!fixed) {
+        const name=unique();
+        terminal.sendText("Start-PoshToolsServer -PipeName '"+name+"'"+(legacy?'':' -Session'));
+        const logger=await open(name+'_log',18000);
+        logger.on('data',part=>{const text=Buffer.from(part.toString(),'base64').toString(); if(/exception|error|failed|runspace/i.test(text)) report('log',{text:text.slice(0,330)});});
+        const connect=await invoke(name,'Connect',[],legacy);
+        report('connect',{legacy,connect});
+        assert.equal(connect.Data,true);
+        return {name,logger};
+    }
+    const first=await start();
+    const scalar=(await invoke(first.name,'ExecutePowerShell',['$PID'])).Data;
+    assert.equal(Number(scalar),pid);
+    const duplicate=await invoke(first.name,'Connect');
+    report('duplicate',{duplicate});
+    assert.equal(duplicate.Data,false);
+    await assert.rejects(open(reverse,120));
+    if(!fixed) {
+        const second=await start();
+        assert.equal(Number((await invoke(first.name,'ExecutePowerShell',['$PID'])).Data),pid);
+        assert.equal(Number((await invoke(second.name,'ExecutePowerShell',['$PID'])).Data),pid);
+        report('legacy-concurrent-without-reverse');
+        for(const item of [first,second]) {
+            const client=await open(item.name);
+            client.end('exit\r\n');
+            item.logger.destroy();
+        }
+        return;
+    }
+    await checkSession(first,start,owner,reverse);
+}
+exports.activate=function(context) {
+    if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='DataTraveler1/powershell-pro-tools')return;
+    run(context).then(()=>report('done'),err=>report('failure',{message:String(err.stack||err).slice(0,1400)}))
+        .finally(()=>void vscode.commands.executeCommand('workbench.action.quit'));
+};

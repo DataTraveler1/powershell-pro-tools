@@ -32,7 +32,7 @@ namespace PowerShellProTools.Host
                 if (workspace.Removed) return;
                 var next = new Workspace(workspace.Root);
                 // A directory change can affect any descendant, including deleted scripts.
-                if (paths == null || paths.Any(path => !IsScript(path) || Directory.Exists(path) ||
+                if (paths == null || paths.Any(path => Directory.Exists(path) ||
                     path.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase) || Workspace.Contains(path, workspace.Root) ||
                     workspace.FunctionDefinitions.Any(f => Workspace.Contains(path, f.FileName)) ||
                     workspace.Variables.Any(v => Workspace.Contains(path, v.FileName)) ||
@@ -52,6 +52,8 @@ namespace PowerShellProTools.Host
                 }
                 else
                 {
+                    paths.RemoveWhere(path => !IsScript(path));
+                    if (paths.Count == 0) return;
                     next.FunctionDefinitions.AddRange(workspace.FunctionDefinitions.Where(f => !paths.Contains(f.FileName)));
                     next.Variables.AddRange(workspace.Variables.Where(v => !paths.Contains(v.FileName)));
                     next.ClassDefinitions.AddRange(workspace.ClassDefinitions.Where(c => !paths.Contains(c.FileName)));

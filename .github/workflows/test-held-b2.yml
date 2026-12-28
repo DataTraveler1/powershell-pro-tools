@@ -1,0 +1,70 @@
+name: Regenerate B2 locks after PRs 194 through 231
+on:
+  push:
+    branches: [test/held-b2-locks]
+    paths: [.github/workflows/test-held-b2.yml]
+permissions:
+  contents: read
+jobs:
+  locks:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      BASE: cb184179371ea9d60dafd63c28871a69f32aae9a
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Confirm locked 38-PR control and regenerate without Tasks.Core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:BASE HEAD -- . ':!.github/workflows/test-held-b2.yml'
+          $proj = 'PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj'
+          $projects = 'PowerShellToolsPro.MsBuild','PowerShellTools','PowerShellTools.2022','PowerShellTools.Test'
+          $locks = @($projects | ForEach-Object { "$_/packages.lock.json" })
+          dotnet --version
+          dotnet restore PowerShellTools.sln --locked-mode -v quiet
+          git diff --exit-code
+          foreach ($file in $locks) {
+            if ((Get-Content $file -Raw) -notmatch 'Microsoft.Build.Tasks.Core') { throw "Missing control $file" }
+          }
+          $path = (Resolve-Path $proj).Path
+          $text = [IO.File]::ReadAllText($path)
+          $match = '(?m)^[ \t]*<PackageReference Include="Microsoft\.Build\.Tasks\.Core" Version="15\.9\.20" />\r?\n'
+          if ([regex]::Matches($text,$match).Count -ne 1) { throw 'Unexpected task reference' }
+          $bom = [IO.File]::ReadAllBytes($path)[0] -eq 239
+          [IO.File]::WriteAllText($path, ($text -replace $match,''), [Text.UTF8Encoding]::new($bom))
+          dotnet restore PowerShellTools.sln --force-evaluate -v quiet
+          git diff --stat
+          if (Compare-Object ($locks + $proj) @(git diff --name-only)) { throw 'Unexpected changed files' }
+          $recheck = @(git ls-files '*/packages.lock.json')
+          if ($recheck.Count -ne 15) { throw 'Wrong lock count' }
+          $hashes = (Get-FileHash -LiteralPath $recheck).Hash
+          dotnet restore PowerShellTools.sln --locked-mode --force -v quiet
+          if (Compare-Object $hashes (Get-FileHash -LiteralPath $recheck).Hash) { throw 'Locked restore changed inputs' }
+          foreach ($project in $projects) {
+            $libs = (Get-Content "$project/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable).libraries
+            if ($libs.Keys -match '^Microsoft\.Build\.Tasks\.Core/') { throw "Tasks.Core survived in $project" }
+            if ((Get-Content "$project/packages.lock.json" -Raw) -match 'Microsoft\.Build\.Tasks\.Core') { throw "Locked reference survived in $project" }
+            Write-Host "Removed Tasks.Core from $project"
+          }
+          $locks + $proj | ForEach-Object {
+            $file = Join-Path $env:RUNNER_TEMP "refreshed/$_"
+            [void][IO.Directory]::CreateDirectory((Split-Path $file))
+            [IO.File]::Copy((Resolve-Path $_).Path,$file)
+            Write-Host "$_ $((Get-FileHash $file).Hash)"
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: b2-locks-38
+          path: ${{ runner.temp }}/refreshed
+          if-no-files-found: error
+          retention-days: 14

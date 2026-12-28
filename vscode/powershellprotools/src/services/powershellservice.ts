@@ -564,8 +564,7 @@ export class PowerShellService {
     }
 
     async RenameSymbol(newName: string, workspaceRoot: string, request: RefactorRequest): Promise<Array<RefactorTextEdit>> {
-        var result = await this.invokeMethod("RenameSymbol", [newName, workspaceRoot, JSON.stringify(request)]);
-        return result.Data;
+        return this.invokeWorkspaceMethod("RenameSymbol", [newName, workspaceRoot, JSON.stringify(request)]);
     }
 
     async Refactor(request: RefactorRequest): Promise<Array<RefactorTextEdit>> {
@@ -583,24 +582,40 @@ export class PowerShellService {
         return result.Data;
     }
 
-    async AddWorkspaceFolder(root: string): Promise<any> {
-        var result = await this.invokeMethod("AddWorkspaceFolder", [root]);
+    private async invokeWorkspaceMethod(method: string, args: Array<any>): Promise<any> {
+        const result = await this.invokeMethod(method, args);
+        if (result.Error) throw new Error(result.Error);
         return result.Data;
+    }
+
+    async AddWorkspaceFolder(root: string): Promise<any> {
+        return this.invokeWorkspaceMethod("AddWorkspaceFolder", [root]);
     }
 
     async AnalyzeWorkspaceFile(file: string): Promise<any> {
-        var result = await this.invokeMethod("AnalyzeWorkspaceFile", [file]);
-        return result.Data;
+        return this.invokeWorkspaceMethod("AnalyzeWorkspaceFile", [file]);
+    }
+
+    async AnalyzeWorkspaceFiles(files: string[]): Promise<void> {
+        if (!files.length) return;
+
+        const result = await this.invokeMethod("AnalyzeWorkspaceFiles", [JSON.stringify(files)]);
+        // Older hosts only accept one path. Never retry an ambiguous failure as separate scans.
+        if (result.Error === "Method not found: AnalyzeWorkspaceFiles") {
+            for (const file of files) {
+                await this.AnalyzeWorkspaceFile(file);
+            }
+        } else if (result.Error) {
+            throw new Error(result.Error);
+        }
     }
 
     async RemoveWorkspaceFolder(root: string): Promise<any> {
-        var result = await this.invokeMethod("RemoveWorkspaceFolder", [root]);
-        return result.Data;
+        return this.invokeWorkspaceMethod("RemoveWorkspaceFolder", [root]);
     }
 
     async GetFunctionDefinitions(file: string, root: string): Promise<Array<FunctionDefinition>> {
-        var result = await this.invokeMethod("GetFunctionDefinitions", [file, root]);
-        return result.Data;
+        return this.invokeWorkspaceMethod("GetFunctionDefinitions", [file, root]);
     }
 
     async GetCodeSigningCerts(): Promise<Array<Certificate>> {

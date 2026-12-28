@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const { setTimeout: pause } = require('node:timers/promises');
 const config = require('./case.json');
 const marker = path.join(__dirname, 'phase');
@@ -14,6 +15,7 @@ function report(event, data = {}) {
 function kind(t) {
     if (t.name === 'PowerShell Extension') return 'main';
     if (t.name === 'PPT-control') return 'control';
+    if (t.name === 'PPT-sink') return 'sink';
     if (t.name === 'PowerShell Extension (control)') return 'prefix';
     return t.name.startsWith('PowerShell Extension') ? 'other-prefix' : 'other';
 }
@@ -64,19 +66,50 @@ function reverse(pid) {
     });
 }
 async function inspect(service, pid, event, recover = false) {
-    const response = await bound(service.invokeMethod('ExecutePowerShell', ['$PID'], recover), event, 30000);
+    const response = await bound(service.invokeMethod('GetPowerShellProcessPath', [], recover), event, 30000);
+    const identity = await execFile('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File',
+        path.join(__dirname, 'Inspect-Server.ps1'), service.pipeName], {timeout: 15000, windowsHide: true});
+    const serverPid = Number(identity.stdout.trim());
     const reverseStatus = await reverse(pid);
-    const same = Number(response.Data) === pid;
-    let roundTrip = false;
-    if (same && reverseStatus === 'ok') {
-        const reply = await bound(service.invokeMethod('ExecutePowerShell', ['$global:vscode.version'], false), 'round trip', 8000);
-        roundTrip = reply.Data === vscode.version;
-    }
+    const same = serverPid === pid;
+    const probe = await bound(service.invokeMethod('ExecutePowerShell', ['$PID'], false), 'PID method', 8000);
     report(event, {
-        pid, same, reverseStatus, roundTrip, connected: service.status === 2,
+        pid, serverPid, same, forward: !!response.Data && !response.Error, reverseStatus, connected: service.status === 2,
+        executeAmbiguous: /AmbiguousMatchException/.test(probe.Error), executePidMatches: Number(probe.Data) === pid,
         connectResult: service.observedConnect?.Data, error: !!service.observedConnect?.Error,
         workspaceAdds: service.observedAdds || 0
     });
+    if (!same || response.Error || !response.Data) throw new Error('PowerShell process mismatch');
+    if (!recover && reverseStatus !== 'ok') throw new Error('Cold reverse request failed');
+}
+// This pseudoterminal has no shell. Its only observable result is an input count.
+async function prepareSink() {
+    const output = new vscode.EventEmitter();
+    const rename = new vscode.EventEmitter();
+    let count = 0;
+    const sink = vscode.window.createTerminal({
+        name: 'PPT-sink',
+        pty: { onDidWrite: output.event, onDidChangeName: rename.event, open() {}, close() {}, handleInput() { count++; } }
+    });
+    sink.show(true);
+    await pause(750);
+    return async service => {
+        for (const name of ['PowerShell Extension (TEMP)', 'PowerShell Extension']) {
+            rename.fire(name);
+            await pause(750);
+            const selected = await bound(service.waitForPowerShellExtensionTerminal(), 'selection', 3000);
+            const exact = vscode.window.terminals.find(t => t.name === 'PowerShell Extension');
+            const before = count;
+            if (selected === sink) service.SendTerminalCommand('# disposable probe');
+            await pause(500);
+            report('selection', { requested: name.endsWith('(TEMP)') ? 'temporary' : 'duplicate',
+                renamed: sink.name === name, selectedSink: selected === sink, exactSink: exact === sink,
+                inputEvents: count - before, terminals: await snapshot() });
+        }
+        sink.dispose();
+        output.dispose();
+        rename.dispose();
+    };
 }
 async function run(context) {
     const ms = vscode.extensions.getExtension('ms-vscode.powershell');
@@ -94,16 +127,26 @@ async function run(context) {
         const control = vscode.window.createTerminal({name:'PPT-control', shellPath:process.env.ComSpec, shellArgs:['/d','/q']});
         report('control', {pid: await bound(control.processId, 'control', 10000)});
     }
+    const trySelection = config.ambiguity ? await prepareSink() : undefined;
     const api = await bound(ms.activate(), 'Microsoft activation', 45000);
     const id = api.registerExternalExtension(context.extension.id);
     context.subscriptions.push({ dispose: () => api.unregisterExternalExtension(id) });
+    let waiting;
+    if (config.manual) {
+        let resolved = false;
+        waiting = ppt.activate();
+        waiting.then(() => {resolved = true;}, () => {});
+        await pause(3000);
+        report('manual', {pending: !resolved, terminals: await snapshot()});
+        await bound(vscode.commands.executeCommand('PowerShell.RestartSession'), 'manual start', 50000);
+    }
     await bound(api.waitUntilStarted(id), 'Microsoft readiness', 20000);
     const version = await bound(api.getPowerShellVersionDetails(id), 'Microsoft version');
     report('ready', { version: version.version, api: Object.keys(api).sort() });
     const pid = await mainPid('before');
     let service;
     if (ppt) {
-        const activation = ppt.activate();
+        const activation = waiting || ppt.activate();
         if (enabled && config.mode !== 'diagnostic') {
             let resolved = false;
             activation.then(() => { resolved = true; }, () => {});
@@ -116,6 +159,7 @@ async function run(context) {
         await pause(900);
         report('activated', { reverse: await reverse(pid), diagnostic: !!service });
         if (config.mode === 'diagnostic') await inspect(service, pid, 'cold-check');
+        if (trySelection) await trySelection(service);
     }
     if (phase === 'cold' && config.restart) {
         if (!ppt) {

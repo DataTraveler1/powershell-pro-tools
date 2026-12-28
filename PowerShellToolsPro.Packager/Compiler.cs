@@ -42,7 +42,7 @@ namespace PowerShellToolsPro.Packager
             var tempDirectory = Path.Combine(outputDirectory, "bin"); // Path.GetTempPath();
             tempDirectory = Path.Combine(tempDirectory, Guid.NewGuid().ToString("N"));
 
-            if (config.RuntimeIdentifier.Equals("win7-x64") && (config.DotNetVersion.StartsWith("net8") || config.DotNetVersion.StartsWith("net9") || config.DotNetVersion.StartsWith("net10.") || config.DotNetVersion.StartsWith("net11.")))
+            if (config.RuntimeIdentifier == "win7-x64" && !string.IsNullOrEmpty(config.DotNetVersion) && (config.DotNetVersion.StartsWith("net8") || config.DotNetVersion.StartsWith("net9") || config.DotNetVersion.StartsWith("net10.") || config.DotNetVersion.StartsWith("net11.")))
             {
                 config.RuntimeIdentifier = "win-x64";
             }
@@ -358,6 +358,7 @@ namespace PowerShellToolsPro.Packager
             host = host.Replace("HighDpiSetting", config.HighDpiSupport.ToString().ToLower());
             host = host.Replace("HideConsoleWindowSwitch", config.HideConsoleWindow.ToString().ToLower());
 
+            host += Environment.NewLine + GetResourceContent("PowerShellToolsPro.Packager.Hosts.ModuleDirectory.cs");
             File.WriteAllText(Path.Combine(tempDirectory, "ConsolePowerShellHost.cs"), host, Encoding.UTF8);
         }
 
@@ -472,7 +473,9 @@ namespace PowerShellToolsPro.Packager
             {
                 references.Add(new XElement("ItemGroup",
                   new XElement("Reference",
-                      new XAttribute("Include", "System.Windows.Forms"))
+                      new XAttribute("Include", "System.Windows.Forms")),
+                    new XElement("Reference",
+                      new XAttribute("Include", "System.IO.Compression"))
                   ));
 
                 references.Add(new XElement("ItemGroup",
@@ -904,7 +907,7 @@ namespace PowerShellToolsPro.Packager
 
         private bool IsDotNetFrameworkInstalled(string version)
         {
-            if (version.StartsWith("netcoreapp") || version == "net5.0" || version == "net6.0" || version == "net7.0" || version == "net8.0" || version == "net9.0" || version == "net10.0" || version == "net11.0" || version == "net11.0-windows") return true;
+            if (version.StartsWith("netcoreapp") || version == "net5.0" || version == "net6.0" || version == "net7.0" || version == "net8.0" || version == "net9.0" || version == "net10.0" || version == "net10.0-windows" || version == "net11.0" || version == "net11.0-windows") return true;
 
             var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
             var referenceAssemblies = Path.Combine(programFiles, @"Reference Assemblies\Microsoft\Framework\.NETFramework");
@@ -915,6 +918,13 @@ namespace PowerShellToolsPro.Packager
             {
                 OnBuildOutput("Failed to find the Reference Assemblies folder. The build may fail. Make sure you have the .NET Developer Pack installed. https://www.microsoft.com/en-us/download/details.aspx?id=53321 ");
                 return false;
+            }
+
+            // Reference assembly folders are versioned as v4.7.2, not net472.
+            if (version.StartsWith("net4", StringComparison.OrdinalIgnoreCase) &&
+                (version.Length == 5 || version.Length == 6))
+            {
+                version = "4." + version[4] + (version.Length == 6 && version[5] != '0' ? "." + version[5] : "");
             }
 
             if (!Version.TryParse(version, out Version targetVersion))

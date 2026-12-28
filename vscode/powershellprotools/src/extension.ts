@@ -141,37 +141,7 @@ async function finishActivation(context: vscode.ExtensionContext) {
 
         Container.Log("Starting code analysis.");
 
-        if (vscode.workspace.workspaceFolders) {
-            for (let wsf of vscode.workspace.workspaceFolders) {
-                Container.PowerShellService.AddWorkspaceFolder(wsf.uri.fsPath);
-            }
-        }
-
-        vscode.workspace.onDidChangeWorkspaceFolders(e => {
-            for (let add of e.added) {
-                Container.PowerShellService.AddWorkspaceFolder(add.uri.fsPath);
-            }
-
-            for (let remove of e.removed) {
-                Container.PowerShellService.RemoveWorkspaceFolder(remove.uri.fsPath);
-            }
-        });
-
-        vscode.workspace.onDidSaveTextDocument(x => {
-            Container.PowerShellService.AnalyzeWorkspaceFile(x.uri.fsPath);
-        });
-
-        vscode.workspace.onDidCreateFiles(x => {
-            Container.PowerShellService.AnalyzeWorkspaceFile(x.files[0].fsPath);
-        })
-
-        vscode.workspace.onDidDeleteFiles(x => {
-            Container.PowerShellService.AnalyzeWorkspaceFile(x.files[0].fsPath);
-        })
-
-        vscode.workspace.onDidRenameFiles(x => {
-            Container.PowerShellService.AnalyzeWorkspaceFile(x.files[0].newUri.fsPath);
-        })
+        registerWorkspaceAnalysis(context);
 
         Container.Log("Started PowerShell Pro Tools process.");
 
@@ -185,6 +155,67 @@ async function finishActivation(context: vscode.ExtensionContext) {
 
 
 
+}
+
+function registerWorkspaceAnalysis(context: vscode.ExtensionContext) {
+    const service = Container.PowerShellService;
+    const pending = new Set<string>();
+    let timer: ReturnType<typeof setTimeout>;
+    let disposed = false;
+    let updates = Promise.resolve();
+
+    // Keep folder changes and scans ordered, including while a previous scan is running.
+    function enqueue(update: () => Promise<void>) {
+        updates = updates.then(() => {
+            if (!disposed) return update();
+        }).catch(error => {
+            Container.Log(`Workspace analysis failed: ${error}`);
+        });
+    }
+
+    function addFolder(folder: vscode.WorkspaceFolder) {
+        if (folder.uri.scheme === 'file') enqueue(() => service.AddWorkspaceFolder(folder.uri.fsPath));
+    }
+
+    function changed(uri: vscode.Uri) {
+        if (uri.scheme !== 'file') return;
+        pending.add(uri.fsPath);
+        if (timer) return;
+
+        // Start one window per burst. Continued saves must not postpone the scan forever.
+        timer = setTimeout(() => enqueue(() => {
+            timer = undefined;
+            const files = Array.from(pending);
+            pending.clear();
+            return service.AnalyzeWorkspaceFiles(files);
+        }), 100);
+    }
+
+    vscode.workspace.workspaceFolders?.forEach(addFolder);
+    context.subscriptions.push(
+        vscode.workspace.onDidChangeWorkspaceFolders(e => {
+            for (const folder of e.removed) {
+                if (folder.uri.scheme === 'file') enqueue(() => service.RemoveWorkspaceFolder(folder.uri.fsPath));
+            }
+            e.added.forEach(addFolder);
+        }),
+        vscode.workspace.onDidSaveTextDocument(document => changed(document.uri)),
+        vscode.workspace.onDidCreateFiles(e => e.files.forEach(changed)),
+        vscode.workspace.onDidDeleteFiles(e => e.files.forEach(changed)),
+        vscode.workspace.onDidRenameFiles(e => {
+            for (const file of e.files) {
+                changed(file.oldUri);
+                changed(file.newUri);
+            }
+        }),
+        {
+            dispose() {
+                disposed = true;
+                clearTimeout(timer);
+                pending.clear();
+            }
+        }
+    );
 }
 
 function createTreeViews(context: vscode.ExtensionContext): TreeViewProvider[] {

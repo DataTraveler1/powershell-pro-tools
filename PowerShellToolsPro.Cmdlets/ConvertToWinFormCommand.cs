@@ -41,6 +41,8 @@ namespace PowerShellToolsPro.Cmdlets
             }
 
             var designer = System.IO.Path.ChangeExtension(path, ".designer.ps1");
+            var application = System.IO.Path.ChangeExtension(path, ".exe");
+            var outputs = PackageAsExecutable ? new[] { path, designer, application } : new[] { path, designer };
             var designerFileName = System.IO.Path.GetFileName(designer);
 
             var formGenerator = new FormGenerator();
@@ -51,11 +53,13 @@ namespace PowerShellToolsPro.Cmdlets
             {
                 var inputPath = GetUnresolvedProviderPathFromPSPath(Path);
                 if (string.Equals(inputPath, path, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(inputPath, designer, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(inputPath, designer, StringComparison.OrdinalIgnoreCase) ||
+                    (PackageAsExecutable && string.Equals(inputPath, application, StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new ArgumentException("The logic and designer files must be different from the input script.", nameof(OutputPath));
                 }
 
+                FormOutputTransaction.CheckDistinctFiles(inputPath, outputs);
                 var text = File.ReadAllText(inputPath);
 
                 var scriptBlock = ScriptBlock.Create(text);
@@ -82,23 +86,31 @@ namespace PowerShellToolsPro.Cmdlets
                 logicOutput = formGenerator.GenerateLogic(Cmdlet, designerFileName);
             }
 
-            File.WriteAllText(path, logicOutput);
-            File.WriteAllText(designer, designerOutput);
-
-            if (PackageAsExecutable)
+            using (var transaction = new FormOutputTransaction(outputs))
             {
-                var packageConfig = new Packager.Config.PsPackConfig();
-                packageConfig.Root = path;
-                packageConfig.OutputPath = new FileInfo(path).DirectoryName;
-                packageConfig.Bundle.Enabled = true;
-                packageConfig.Bundle.Modules = true;
-                packageConfig.Package.Enabled = true;
-                var process = new Packager.PackageProcess();
-                process.Config = packageConfig;
-                process.OnErrorMessage += Process_OnErrorMessage;
-                process.OnMessage += Process_OnMessage;
-                process.OnWarningMessage += Process_OnWarningMessage;
-                process.Execute();
+                var script = transaction.Stage(path);
+                File.WriteAllText(script, logicOutput);
+                File.WriteAllText(transaction.Stage(designer), designerOutput);
+
+                if (PackageAsExecutable)
+                {
+                    var packageConfig = new Packager.Config.PsPackConfig();
+                    packageConfig.Root = script;
+                    packageConfig.OutputPath = new FileInfo(script).DirectoryName;
+                    packageConfig.Bundle.Enabled = true;
+                    packageConfig.Bundle.Modules = true;
+                    packageConfig.Package.Enabled = true;
+                    var process = new Packager.PackageProcess();
+                    process.Config = packageConfig;
+                    process.OnErrorMessage += Process_OnErrorMessage;
+                    process.OnMessage += Process_OnMessage;
+                    process.OnWarningMessage += Process_OnWarningMessage;
+                    var result = process.Execute();
+                    if (!result.Success || new FileInfo(transaction.Stage(application)).Length == 0)
+                        throw new InvalidOperationException("Failed to package the generated form.");
+                }
+
+                transaction.Commit();
             }
         }
 

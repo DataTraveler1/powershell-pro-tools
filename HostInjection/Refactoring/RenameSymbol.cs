@@ -65,83 +65,34 @@ namespace PowerShellProTools.Common.Refactoring
             var variable = ast.GetAstUnderCursor<VariableExpressionAst>(state);
             if (variable != null)
             {
-                if (variable.IsNestedInFunction())
-                {
-                    var parentFunction = variable.FindParent<FunctionDefinitionAst>();
-                    var functionInfo = workspace.FunctionDefinitions.FirstOrDefault(m => m.FileName.Equals(state.FileName, StringComparison.OrdinalIgnoreCase) && m.Name.Equals(parentFunction.Name, StringComparison.OrdinalIgnoreCase));
+                // Only the supplied document has current offsets. A matching name on disk
+                // does not establish that another script or function shares this binding.
+                var owner = variable.FindParent<FunctionDefinitionAst>();
+                var scope = (Ast)owner ?? ast;
+                var references = scope.FindAll(node => node is VariableExpressionAst candidate &&
+                    candidate.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase) &&
+                    candidate.FindParent<FunctionDefinitionAst>() == owner, true);
 
-                    if (functionInfo == null) return results;
-
-                    foreach(var funcVariable in functionInfo.Variables.Where(m => m.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        results.Add(new TextEdit
-                        {
-                            Content = newName,
-                            FileName = state.FileName,
-                            Type = TextEditType.Replace,
-                            Start = new TextPosition
-                            {
-                                Character = funcVariable.Extent.StartColumnNumber - 1,
-                                Line = funcVariable.Extent.StartLineNumber - 1
-                            },
-                            End = new TextPosition
-                            {
-                                Character = funcVariable.Extent.EndColumnNumber - 1,
-                                Line = funcVariable.Extent.EndLineNumber - 1
-                            },
-                        });
-                    }
-                }
-                else
+                foreach (var reference in references)
                 {
-                    var scriptBlockAst = ast as ScriptBlockAst;
-                    if (scriptBlockAst != null)
+                    results.Add(new TextEdit
                     {
-                        var variables = scriptBlockAst.EndBlock.FindAll(m => m is VariableExpressionAst expressionAst && expressionAst.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase), false).Cast<VariableExpressionAst>();
-                        foreach(var v1 in variables)
+                        Content = newName,
+                        FileName = state.FileName,
+                        Type = TextEditType.Replace,
+                        Start = new TextPosition
                         {
-                            results.Add(new TextEdit
-                            {
-                                Content = newName,
-                                FileName = state.FileName,
-                                Type = TextEditType.Replace,
-                                Start = new TextPosition
-                                {
-                                    Character = v1.Extent.StartColumnNumber - 1,
-                                    Line = v1.Extent.StartLineNumber - 1,  
-                                    Index = v1.Extent.StartOffset
-                                },
-                                End = new TextPosition
-                                {
-                                    Character = v1.Extent.EndColumnNumber - 1,
-                                    Line = v1.Extent.EndLineNumber - 1,
-                                    Index = v1.Extent.EndOffset
-                                },
-                            });
+                            Character = reference.Extent.StartColumnNumber - 1,
+                            Line = reference.Extent.StartLineNumber - 1,
+                            Index = reference.Extent.StartOffset
+                        },
+                        End = new TextPosition
+                        {
+                            Character = reference.Extent.EndColumnNumber - 1,
+                            Line = reference.Extent.EndLineNumber - 1,
+                            Index = reference.Extent.EndOffset
                         }
-                    }
-
-                    foreach (var globalVar in workspace.Variables.Where(m => m.Ast.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        results.Add(new TextEdit
-                        {
-                            Content = newName,
-                            FileName = globalVar.FileName,
-                            Type = TextEditType.Replace,
-                            Start = new TextPosition
-                            {
-                                Character = globalVar.Ast.Extent.StartColumnNumber - 1,
-                                Line = globalVar.Ast.Extent.StartLineNumber - 1,
-                                Index = globalVar.Ast.Extent.StartOffset
-                            },
-                            End = new TextPosition
-                            {
-                                Character = globalVar.Ast.Extent.EndColumnNumber - 1,
-                                Line = globalVar.Ast.Extent.EndLineNumber - 1,
-                                Index = globalVar.Ast.Extent.EndOffset
-                            },
-                        });
-                    }
+                    });
                 }
             }
 
@@ -182,8 +133,11 @@ namespace PowerShellProTools.Common.Refactoring
                 return null;
             }
 
-            var nameIndex = firstLine.IndexOf(function.Name, StringComparison.OrdinalIgnoreCase);
-            if (nameIndex < 0)
+            // A short name such as "f" also occurs inside the function keyword.
+            var nameIndex = 0;
+            while (nameIndex < firstLine.Length && !char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
+            while (nameIndex < firstLine.Length && char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
+            if (!firstLine.Substring(nameIndex).StartsWith(function.Name, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }

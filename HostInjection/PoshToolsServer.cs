@@ -109,7 +109,9 @@ namespace PowerShellToolsPro
                             var decodedRequest = Encoding.UTF8.GetString(Convert.FromBase64String(input));
                             var request = JsonConvert.DeserializeObject<Request>(decodedRequest);
 
-                            var method = GetType().GetMethod(request.Method);
+                            // The wire protocol supplies no type arguments for generic helper overloads.
+                            var method = GetType().GetMethods().SingleOrDefault(m =>
+                                m.Name == request.Method && !m.ContainsGenericParameters);
                             methodName = method?.Name;
 
 
@@ -713,26 +715,30 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public void AddWorkspaceFolder(string root)
         {
-            Task.Run(() =>
-            {
-                _workspaceAnalysisService.AddWorkspace(root);
-            });
-
+            // Register before acknowledging the request so a following removal cannot be lost.
+            _workspaceAnalysisService.RegisterWorkspace(root, true);
         }
 
         public void AnalyzeWorkspaceFile(string file)
         {
-            Task.Run(() =>
-            {
-                _workspaceAnalysisService.AnalyzeFile(file);
-            });
-
+            Task.Run(() => _workspaceAnalysisService.AnalyzeFile(file));
         }
 
+        public void AnalyzeWorkspaceFiles(string paths)
+        {
+            var files = JsonConvert.DeserializeObject<string[]>(paths);
+            if (files == null) throw new ArgumentException("Expected an array of paths.", nameof(paths));
+            Task.Run(() => _workspaceAnalysisService.AnalyzeFiles(files));
+        }
+
+        public void RemoveWorkspaceFolder(string root)
+        {
+            _workspaceAnalysisService.RemoveWorkspace(root);
+        }
 
         public void AddRemoveFolder(string root)
         {
-            _workspaceAnalysisService.RemoveWorkspace(root);
+            RemoveWorkspaceFolder(root);
         }
 
         public IEnumerable<FunctionDefinition> GetFunctionDefinitions(string file, string root)
@@ -952,17 +958,7 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
             var ast = Parser.ParseInput(refactorRequest.EditorState.Content, out Token[] tokens, out ParseError[] errors);
             var renameSymbol = new RenameSymbol();
 
-            var workspace = _workspaceAnalysisService.GetWorkspace(workspaceRoot);
-            if (workspace == null && Directory.Exists(workspaceRoot))
-            {
-                workspace = _workspaceAnalysisService.AddWorkspace(workspaceRoot);
-            }
-
-            if (workspace == null)
-            {
-                return new TextEdit[0];
-            }
-
+            var workspace = _workspaceAnalysisService.GetWorkspace(workspaceRoot) ?? new Workspace(workspaceRoot);
             try
             {
                 var array = renameSymbol.Refactor(newName, refactorRequest.EditorState, ast, workspace).ToArray();

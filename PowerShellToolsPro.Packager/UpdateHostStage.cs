@@ -27,50 +27,35 @@ namespace PowerShellToolsPro.Packager
 {
     public class UpdateHostStage : Stage
     {
-        private async Task DownloadHostAsync()
+        private static async Task DownloadHostAsync(string version, string targetDirectory)
         {
-            var version = GetVersion();
-
-            string url = $"https://github.com/ironmansoftware/powershell-pro-tools/releases/download/host-{version}/host.zip";
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string targetDirectory = Path.Combine(localAppData, "IronmanPowerShellHost", version);
-
-            Directory.CreateDirectory(targetDirectory);
-
-            string tempZipPath = Path.Combine(Path.GetTempPath(), "tempDownload.zip");
-
-            try
+            var url = $"https://github.com/ironmansoftware/powershell-pro-tools/releases/download/host-{version}/host.zip";
+            using (var client = new HttpClient())
+            using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
             {
-                await DownloadFileAsync(url, tempZipPath);
-                ZipFile.ExtractToDirectory(tempZipPath, targetDirectory);
-            }
-            catch (Exception ex)
-            {
-                WriteErrorMessage($"Failed to download host: {ex.Message}");
-            }
-            finally
-            {
-                if (File.Exists(tempZipPath))
+                response.EnsureSuccessStatusCode();
+                using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                 {
-                    File.Delete(tempZipPath);
+                    StageHost(stream, targetDirectory);
                 }
             }
         }
 
-        static async Task DownloadFileAsync(string url, string destinationPath)
+        internal static void StageHost(Stream stream, string targetDirectory)
         {
-            using (HttpClient client = new HttpClient())
+            var hostRoot = Path.GetDirectoryName(targetDirectory);
+            using (var staging = new ConsoleHost.ModuleDirectory())
             {
-                using (HttpResponseMessage response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+                // Stage alongside the cache, outside the tree searched by GetLocalHosts.
+                staging.Extract(stream, Path.GetDirectoryName(hostRoot));
+                var host = new FileInfo(Path.Combine(staging.Location, "IronmanPowerShellHost.exe"));
+                if (!host.Exists || host.Length == 0)
                 {
-                    response.EnsureSuccessStatusCode();
-
-                    using (Stream contentStream = await response.Content.ReadAsStreamAsync(),
-                           fileStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        await contentStream.CopyToAsync(fileStream);
-                    }
+                    throw new InvalidDataException("Host archive is missing the expected executable.");
                 }
+
+                Directory.CreateDirectory(hostRoot);
+                staging.MoveTo(targetDirectory);
             }
         }
 
@@ -108,7 +93,15 @@ namespace PowerShellToolsPro.Packager
 
                 if (!Directory.Exists(targetDirectory))
                 {
-                    DownloadHostAsync().Wait();
+                    try
+                    {
+                        DownloadHostAsync(version, targetDirectory).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteErrorMessage($"Failed to download host: {ex.Message}");
+                        return new StageResult(false);
+                    }
                 }
 
                 switch (process.Config.Package.Host)
@@ -482,7 +475,7 @@ namespace PowerShellToolsPro.Packager
 
         public override bool ShouldExecute(PackageProcess process, StageResult previousStage)
         {
-            return process.Config.Package.Host != PowerShellHosts.Default;
+            return process.PackAsExecutable && process.Config.Package.Host != PowerShellHosts.Default;
         }
     }
 }

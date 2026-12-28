@@ -24,18 +24,24 @@ namespace PowerShellProTools.Host
 
             var scriptBlock = ScriptBlock.Create(text);
 
-            var path = formPath;
             var designer = Path.ChangeExtension(formPath, ".designer.ps1");
+            var executable = Path.ChangeExtension(formPath, ".exe");
+            var outputs = package ? new[] { formPath, designer, executable } : new[] { formPath, designer };
+            FormOutputTransaction.CheckDistinctFiles(codeFilePath, outputs);
 
             var designerOutput = formGenerator.GenerateForm(scriptBlock);
-            var logicOutput = formGenerator.GenerateLogic(text, codeFilePath, designer);
+            var logicOutput = formGenerator.GenerateLogic(text, codeFilePath, Path.GetFileName(designer));
 
-            File.WriteAllText(path, logicOutput);
-            File.WriteAllText(designer, designerOutput);
-
-            if (package)
+            using (var transaction = new FormOutputTransaction(outputs))
             {
-                PackageForm(path);
+                var script = transaction.Stage(formPath);
+                File.WriteAllText(script, logicOutput);
+                File.WriteAllText(transaction.Stage(designer), designerOutput);
+                if (package)
+                {
+                    PackageForm(script);
+                }
+                transaction.Commit();
             }
         }
 
@@ -94,7 +100,7 @@ namespace PowerShellProTools.Host
                 var expected = Path.ChangeExtension(formPath, ".exe");
                 if (results.Count != 1 || !Equals(results[0].Properties["Success"]?.Value, true) ||
                     !string.Equals(results[0].Properties["OutputFileName"]?.Value as string, expected, StringComparison.OrdinalIgnoreCase) ||
-                    !File.Exists(expected))
+                    !File.Exists(expected) || new FileInfo(expected).Length == 0)
                 {
                     throw new InvalidOperationException("The packager did not produce the expected application.");
                 }

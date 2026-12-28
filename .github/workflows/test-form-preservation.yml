@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     env:
-      PRODUCT: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+      PRODUCT: 30b596294fce3f1e28f301d7b385a00ce2eece6e
       DESIGNER_FIXED: 'yes'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -47,7 +47,7 @@ jobs:
       matrix:
         include:
           - tree: together
-            sha: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+            sha: 30b596294fce3f1e28f301d7b385a00ce2eece6e
     env:
       REPAIRED: 'yes'
       TREE: ${{ matrix.tree }}
@@ -125,7 +125,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     env:
-      PRODUCT: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+      PRODUCT: 30b596294fce3f1e28f301d7b385a00ce2eece6e
       TREE: all-38
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -169,6 +169,8 @@ jobs:
         include:
           - mode: control
             source: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+          - mode: candidate
+            source: 30b596294fce3f1e28f301d7b385a00ce2eece6e
     env:
       PRODUCT: ${{ matrix.source }}
       MODE: ${{ matrix.mode }}

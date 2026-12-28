@@ -139,9 +139,8 @@ async function run() {
     };
     const retired = await attempt([ready,duplicate],true);
     console.log('Selected after retirement during explicit choice:', !!retired);
-    const expectRace = process.env.PRODUCT.startsWith('ea6d33c');
-    assert.equal(!!changed,expectRace);
-    assert.equal(!!retired,expectRace);
+    assert.equal(changed,undefined);
+    assert.equal(retired,undefined);
     assert.equal(writes,0);
 }
 run().catch(error => {console.error(error); process.exitCode=1;});

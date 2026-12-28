@@ -73,29 +73,42 @@ export async function resolvePowerShellSession(
     const modulePath = path.join(extension.extensionPath, 'modules', 'PowerShellEditorServices', 'PowerShellEditorServices.psd1');
     const sessions = path.join(api.getStorageUri().fsPath, 'sessions');
     const log = api.getLogUri?.().fsPath;
-    const candidates = await Promise.all(vscode.window.terminals.map(async terminal => {
-        const file = consoleLaunch(terminal, details.exePath, modulePath, sessions, log);
-        if (!file || terminal.exitStatus) return;
-        const processId = terminal.processId;
-        const pid = await bounded(processId);
-        if (!Number.isSafeInteger(pid) || pid <= 0) return;
-
+    const launch = (terminal: vscode.Terminal) =>
+        !terminal.exitStatus && consoleLaunch(terminal, details.exePath, modulePath, sessions, log);
+    async function hasEvidence({ terminal, pid }: PowerShellSession): Promise<boolean> {
+        const file = launch(terminal);
+        if (!file) return false;
         // PSES StartEditorServicesCommand writes a PID-named file in the
         // extension's per-window log directory. Check only file metadata.
         const marker = log && path.join(log, 'StartEditorServices-' + pid + '.log');
         const [live, recorded] = await Promise.all([regularFile(file), marker && regularFile(marker)]);
-        if (!live || (marker && !recorded)) return;
-        return { terminal, pid, processId };
+        return live && (!marker || recorded);
+    }
+
+    const observed = new Map<vscode.Terminal, Thenable<number | undefined>>();
+    const candidates = await Promise.all(vscode.window.terminals.filter(launch).map(async terminal => {
+        const processId = terminal.processId;
+        observed.set(terminal, processId);
+        const pid = await bounded(processId);
+        if (!Number.isSafeInteger(pid) || pid <= 0) return;
+        const session = { terminal, pid, processId };
+        if (await hasEvidence(session)) return session;
     }));
     const current = candidates.filter(isCurrentPowerShellSession);
-    if (log && current.length === 1) return current[0];
-    if (!interactive || !current.length) return;
+    let selected = log && current.length === 1 ? current[0] : undefined;
+    if (!selected && interactive && current.length) {
+        // Older extension releases don't expose getLogUri. Never choose by name
+        // or remember a user's choice across a change of process.
+        const choice = await vscode.window.showQuickPick(current.map(session => ({
+            label: 'PowerShell Extension (PID ' + session.pid + ')',
+            session
+        })), { placeHolder: 'Choose the Microsoft PowerShell session to start Pro Tools in, or cancel' });
+        selected = choice?.session;
+    }
 
-    // Older extension releases don't expose getLogUri. Never choose by name
-    // or remember a user's choice across a change of process.
-    const selected = await vscode.window.showQuickPick(current.map(session => ({
-        label: 'PowerShell Extension (PID ' + session.pid + ')',
-        session
-    })), { placeHolder: 'Choose the Microsoft PowerShell session to start Pro Tools in, or cancel' });
-    if (selected && isCurrentPowerShellSession(selected.session)) return selected.session;
+    // A restart can retire the session file before VS Code closes its terminal,
+    // or introduce a competing process while a PID or user choice is pending.
+    if (!selected || !await hasEvidence(selected) || !isCurrentPowerShellSession(selected)) return;
+    if (vscode.window.terminals.some(t => launch(t) && observed.get(t) !== t.processId)) return;
+    return selected;
 }

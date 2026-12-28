@@ -10,7 +10,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     env:
-      PRODUCT: ea6d33cfad05665d400ae719bb5147ce8db25110
+      PRODUCT: dc92881be8cf7912d54a617c3213c4d9c1cb5311
       SIGNING_CODE: 'false'
     defaults:
       run:

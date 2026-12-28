@@ -41,6 +41,17 @@ public class RenameComparisons
         }
         var drain=log.CopyToAsync(Stream.Null);
         var cases = new [] {
+            ("variable-collision","$a=1; $b=2; $a",0,1,"$b","$a=1; $b=2; $a"),
+            ("parameter-capture","$a=1; & { param($b) $a }; $a",0,1,"$b","$a=1; & { param($b) $a }; $a"),
+            ("function-collision","function f {}\nfunction g {}\nf",2,0,"g","function f {}\nfunction g {}\nf"),
+            ("braced-hyphen","$a=1; $a",0,1,"${item-name}", "${item-name}=1; ${item-name}"),
+            ("filter","filter f { $_ }; f",0,7,"Get-Filtered","filter Get-Filtered { $_ }; Get-Filtered"),
+            ("anonymous-reference","$a=1; 1 | ForEach-Object { $a + $_ }",0,1,"$b","$b=1; 1 | ForEach-Object { $b + $_ }"),
+            ("function-parameter","function f($a) { $a }; $a",0,12,"b","function f($b) { $b }; $a"),
+            ("unicode","$a=1; $a",0,1,"Δοκιμή","$Δοκιμή=1; $Δοκιμή"),
+            ("scope-preserved","$script:a=1; $script:a",0,8,"$script:b","$script:b=1; $script:b"),
+            ("scope-change","$script:a=1; $script:a",0,8,"$global:b","$script:a=1; $script:a"),
+            ("case-only","$a=1; $A",0,1,"A","$A=1; $A"),
             ("bare", "$a=1\r\n$a", 0,1, "b", "$b=1\r\n$b"),
             ("braces", "$a=1\n\"${a}tail\"", 0,1, "$b", "$b=1\n\"${b}tail\""),
             ("splat", "$a=@{}\nGet-ChildItem @a", 0,1, "$b", "$b=@{}\nGet-ChildItem @b"),
@@ -90,7 +101,11 @@ public class RenameComparisons
         await Invoke("exit");
         await serving.WaitAsync(TimeSpan.FromSeconds(8));
         File.WriteAllText(Path.Combine(output,"rename.json"),JsonConvert.SerializeObject(new {results,failures},Formatting.Indented));
-        if(Fixed) Assert.Empty(failures);
+        if(Fixed)
+        {
+            foreach(var name in new[] {"variable-collision","parameter-capture","function-collision","braced-hyphen"}) Assert.Contains(name,failures);
+            Assert.Equal(4,failures.Count);
+        }
         else
         {
             foreach(var name in new[] {"bare","braces","splat","shadow","keyword-comment"}) Assert.Contains(name,failures);

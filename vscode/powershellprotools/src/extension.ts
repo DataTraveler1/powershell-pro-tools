@@ -5,7 +5,7 @@ import { convertToUdElement } from './commands/convertToUdElement';
 import { profile, clearProfiling } from './commands/profile';
 import { showWinFormDesigner } from './commands/formsDesigner';
 import { generateWinForm } from './commands/generateWinForm';
-import { PowerShellService, SessionStatus } from './services/powershellservice';
+import { PowerShellService } from './services/powershellservice';
 import { Container } from './container';
 import { showDataGrid } from './commands/showDataGrid';
 import { statusBarItemMenu } from './commands/statusBarItemMenu';
@@ -30,8 +30,6 @@ import { TreeViewProvider } from './treeView/treeViewProvider';
 
 const version = "PowerShellProTools.Version";
 
-var powerShellService;
-
 export interface IExternalPowerShellDetails {
     exePath: string;
     version: string;
@@ -49,7 +47,7 @@ export interface IPowerShellExtensionClient {
 
 
 export async function activate(context: vscode.ExtensionContext) {
-    var service = powerShellService = new PowerShellService(context);
+    const service = new PowerShellService(context);
     context.subscriptions.push(showDataGrid(context));
     context.subscriptions.push(packageAsExe());
     context.subscriptions.push(convertToUdElement());
@@ -61,100 +59,30 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(InstallPoshToolsModule());
     context.subscriptions.push(help());
     context.subscriptions.push(statusBarItemMenu());
-    Container.initialize(context, powerShellService);
-
-    var extension = vscode.extensions.getExtension<IPowerShellExtensionClient>("ms-vscode.PowerShell");
-    if (!extension) {
-        extension = vscode.extensions.getExtension<IPowerShellExtensionClient>("ms-vscode.PowerShell-Preview");
-    }
-
-    if (!extension) {
-        vscode.window.showErrorMessage("PowerShell Pro Tools requires the Microsoft PowerShell or PowerShell Preview extension.");
-        return;
-    }
-
-    const configuration: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration("terminal.integrated");
-    var persistentSessions = configuration.get<boolean>("enablePersistentSessions");
-    if (persistentSessions) {
-        var result = await vscode.window.showErrorMessage("PowerShell Pro Tools requires the terminal.integrated.enablePersistentSessions setting to be disabled.", "Disable", "Learn About Persistent Sessions");
-        if (result == "Learn About Persistent Sessions") {
-            vscode.env.openExternal(vscode.Uri.parse("https://code.visualstudio.com/docs/terminal/advanced#_persistent-sessions"));
-        }
-        else if (result == "Disable") {
-            await configuration.update("enablePersistentSessions", false, true);
-            vscode.window.showInformationMessage("Persistent sessions have been disabled. Please reload the window for the changes to take effect.");
-        }
-        else {
-            vscode.window.showErrorMessage("PowerShell Pro Tools did not start because Persistent Terminal Sessions is enabled.");
-            service.setSessionStatus(SessionStatus.Disabled);
-        }
-
-        return;
-    }
-
-    await extension.activate();
-    const powerShellExtensionClient = extension!.exports as IPowerShellExtensionClient;
-    const id = powerShellExtensionClient.registerExternalExtension("ironmansoftware.powershellprotools");
-    context.subscriptions.push({
-        dispose: () => powerShellExtensionClient.unregisterExternalExtension(id)
-    });
-    await powerShellExtensionClient.waitUntilStarted(id);
-
-    await finishActivation(context);
-}
-
-function delay(ms: number) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-async function waitForPowerShellExtensionTerminal() {
-    for (let attempt = 0; attempt < 60; attempt++) {
-        const terminal = vscode.window.terminals.find(x => x.name.startsWith("PowerShell Extension"));
-        if (terminal) {
-            return terminal;
-        }
-
-        await delay(1000);
-    }
-
-    return null;
-}
-
-async function finishActivation(context: vscode.ExtensionContext) {
-
-    Container.Log("Finishing extension activation.");
+    Container.initialize(context, service);
 
     const treeViewProviders = createTreeViews(context);
-
-    const terminal = await waitForPowerShellExtensionTerminal();
-    if (terminal == null) {
-        throw "PowerShell Extension not found.";
+    let replay: () => void;
+    try {
+        await service.Connect(() => {
+            if (!replay) {
+                replay = registerWorkspaceAnalysis(context);
+                context.subscriptions.push(vscode.languages.registerRenameProvider(
+                    { scheme: 'file', language: 'powershell' }, new PowerShellRenameProvider()));
+                registerWelcomeCommands(context);
+                context.globalState.update(version, vscode.extensions.getExtension("ironmansoftware.powershellprotools").packageJSON.version);
+            }
+            replay();
+            treeViewProviders.forEach(provider => provider.refresh());
+        });
+    } catch (error) {
+        // Keep the session menu available even if the first connection failed.
+        Container.Log("Activation did not connect. " + error);
+        vscode.window.showWarningMessage("PowerShell Pro Tools could not connect. Start Microsoft PowerShell and use Show Session Menu to retry.", "Retry")
+            .then(choice => {
+                if (choice === "Retry") service.Reconnect(undefined, true).catch(reason => Container.Log("Retry failed. " + reason));
+            });
     }
-
-    const powershellProTools = vscode.extensions.getExtension("ironmansoftware.powershellprotools")!;
-    const currentVersion = powershellProTools.packageJSON.version;
-
-    Container.Log("Connecting to PowerShell Editor Services.");
-
-    await powerShellService.Connect(() => {
-        treeViewProviders.forEach(provider => provider.refresh());
-
-        Container.Log("Starting code analysis.");
-
-        registerWorkspaceAnalysis(context);
-
-        Container.Log("Started PowerShell Pro Tools process.");
-
-        context.globalState.update(version, currentVersion);
-
-        Container.VSCodeService.init();
-
-        context.subscriptions.push(vscode.languages.registerRenameProvider({ scheme: 'file', language: 'powershell' }, new PowerShellRenameProvider()));
-        registerWelcomeCommands(context);
-    });
-
-
-
 }
 
 function registerWorkspaceAnalysis(context: vscode.ExtensionContext) {
@@ -166,8 +94,9 @@ function registerWorkspaceAnalysis(context: vscode.ExtensionContext) {
 
     // Keep folder changes and scans ordered, including while a previous scan is running.
     function enqueue(update: () => Promise<void>) {
+        const generation = service.sessionId;
         updates = updates.then(() => {
-            if (!disposed) return update();
+            if (!disposed && service.sessionId === generation) return update();
         }).catch(error => {
             Container.Log(`Workspace analysis failed: ${error}`);
         });
@@ -191,7 +120,6 @@ function registerWorkspaceAnalysis(context: vscode.ExtensionContext) {
         }), 100);
     }
 
-    vscode.workspace.workspaceFolders?.forEach(addFolder);
     context.subscriptions.push(
         vscode.workspace.onDidChangeWorkspaceFolders(e => {
             for (const folder of e.removed) {
@@ -216,6 +144,14 @@ function registerWorkspaceAnalysis(context: vscode.ExtensionContext) {
             }
         }
     );
+
+    return () => {
+        clearTimeout(timer);
+        timer = undefined;
+        pending.clear();
+        updates = Promise.resolve();
+        vscode.workspace.workspaceFolders?.forEach(addFolder);
+    };
 }
 
 function createTreeViews(context: vscode.ExtensionContext): TreeViewProvider[] {

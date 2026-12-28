@@ -4,10 +4,8 @@ var fs = require('fs')
 import * as path from 'path';
 import net = require('net');
 
-var server: net.Server = null;
-
-function init(panel: vscode.WebviewPanel) {
-    server = net.createServer(function (stream) {
+function init(panel: vscode.WebviewPanel, pid: number) {
+    const server = net.createServer(function (stream) {
         stream.on('data', (c) => {
             const str = c.toString();
             const msg = JSON.parse(str);
@@ -16,24 +14,24 @@ function init(panel: vscode.WebviewPanel) {
         });
     });
 
-    var terminal = vscode.window.terminals.find(x => x.name === "PowerShell Extension");
-    if (terminal == null) {
-        throw "PowerShell Extension not found.";
-    }
-
-    terminal.processId.then(x => {
-        var pipePath = `/tmp/PPTPipePerformance${x}`;
-        if (process.platform === "win32") {
-            pipePath = `\\\\.\\pipe\\PPTPipePerformance${x}`;
-        }
-
-        server.listen(pipePath);
+    const pipePath = process.platform === "win32" ? `\\\\.\\pipe\\PPTPipePerformance${pid}` : `/tmp/PPTPipePerformance${pid}`;
+    server.on("error", error => Container.Log("Grid listener failed. " + error));
+    server.listen(pipePath);
+    const close = vscode.window.onDidCloseTerminal(() => {
+        if (Container.PowerShellService.processId !== pid) server.close();
+    });
+    panel.onDidDispose(() => {
+        close.dispose();
+        if (server.listening) server.close();
     });
 }
 
 export function showDataGrid(context: vscode.ExtensionContext) {
     return vscode.commands.registerCommand('poshProTools.dataGrid', async () => {
         if (!Container.IsInitialized()) return;
+
+        const pid = Container.PowerShellService.processId;
+        if (!pid) return;
 
         const cssUri = vscode.Uri.file(path.join(context.extensionPath, 'resources', 'datatables.min.css')).with({ scheme: 'vscode-resource' });
         const jsUri = vscode.Uri.file(path.join(context.extensionPath, 'resources', 'datatables.min.js')).with({ scheme: 'vscode-resource' });
@@ -47,7 +45,7 @@ export function showDataGrid(context: vscode.ExtensionContext) {
             }
         );
 
-        init(panel);
+        init(panel, pid);
 
         const resourcesHead = `<link rel="stylesheet" href="${cssUri}">
         <script src="${jsUri}"></script>`
@@ -55,9 +53,6 @@ export function showDataGrid(context: vscode.ExtensionContext) {
         var text = getText();
         panel.webview.html = text.replace('${head}', resourcesHead);
 
-        panel.onDidDispose(x => {
-            server.close();
-        })
     })
 }
 

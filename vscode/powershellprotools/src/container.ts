@@ -6,7 +6,6 @@ import { AstCommands } from "./commands/ast";
 import { QuickScriptService } from "./services/quickScriptService";
 import { QuickScriptCommands } from "./commands/quickScripts";
 import { VariableCommands } from "./commands/variables";
-import VSCodeService from "./services/vscodeService";
 import { RapidSenseCommand } from './services/rapidsense';
 import { ProviderCommands } from './commands/providers';
 import { DebuggingCommands } from './commands/debugging';
@@ -66,7 +65,6 @@ export class Container {
 		this._quickScriptService = new QuickScriptService();
 		this._quickScriptService.initialize();
 		signOnSave();
-		this._vscodeService = new VSCodeService();
 		this._hoverProvider = new PowerShellHoverProvider();
 		this._performanceService = new PerformanceService(this._context);
 		this._initialized = true;
@@ -107,11 +105,6 @@ export class Container {
 
 	static RegisterCommands() {
 		this._commands.forEach(x => x.register(this._context));
-	}
-
-	private static _vscodeService: VSCodeService;
-	static get VSCodeService() {
-		return this._vscodeService;
 	}
 
 	static Log(msg: string) {

@@ -1,5 +1,6 @@
 'use strict';
 import * as vscode from 'vscode';
+import { Container } from '../container';
 import { ICommand } from './command';
 import { HistoryTreeItem } from '../treeView/historyTreeView';
 
@@ -10,10 +11,7 @@ export class HistoryTreeViewCommands implements ICommand {
 
     Command() {
         return vscode.commands.registerCommand('historyView.insert', async (node: HistoryTreeItem) => {
-            var terminal = vscode.window.terminals.find(x => x.name === "PowerShell Extension");
-            if (terminal != null) {
-                terminal.sendText(node.history, false);
-            }
+            Container.PowerShellService.SendTerminalCommand(node.history, false);
         })
     }
 }

@@ -5,12 +5,10 @@ import { SessionStatus } from '../services/powershellservice';
 
 export function statusBarItemMenu() {
     return vscode.commands.registerCommand('poshProTools.statusBarMenu', async () => {
-        if (!Container.IsInitialized()) return;
-
         if (Container.PowerShellService.status === SessionStatus.Failed) {
             var retry = await vscode.window.showErrorMessage("PowerShell Pro Tools session failed to start. Please check the PowerShell Pro Tools extension output for more information.", "Retry");
             if (retry === "Retry") {
-                Container.PowerShellService.Reconnect(() => { }).catch(error => Container.Log("Retry failed. " + error));
+                Container.PowerShellService.Reconnect(undefined, true).catch(error => Container.Log("Retry failed. " + error));
             }
             return;
         }

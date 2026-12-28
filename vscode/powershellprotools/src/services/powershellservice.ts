@@ -1,35 +1,48 @@
 import * as vscode from 'vscode';
-import net = require('net');
+import { randomBytes } from 'crypto';
+import { SessionTransport } from './sessionTransport';
+import { PowerShellSession, resolvePowerShellSession, isCurrentPowerShellSession } from './powerShellSession';
+import type { IPowerShellExtensionClient } from '../extension';
+import type VSCodeService from './vscodeService';
 import path = require("path");
 import { Container } from '../container';
 import { RapidSenseOptions } from './rapidSenseOptions';
 import { FunctionDefinition, Hover, RefactorInfo, RefactorRequest, RefactorTextEdit, TextEditorState, Certificate, PSAssembly, PSType, PSMethod, PSProperty, PSField, PSNamespace, CustomTreeView, CustomTreeItem, Session, Job, Performance } from '../types';
 import { load } from '../settings';
 
-const randomstring = require('randomstring')
-const os = require('os')
 const fs = require('fs');
 
 export enum SessionStatus {
     Initializing,
     Failed,
-    Connected,
-    Disabled
+    Connected
 }
 
 export class PowerShellService {
-    private pipeName: string;
     private statusBarItem: vscode.StatusBarItem;
-    private logger: net.Socket;
     private sessionStatus: SessionStatus;
-    private reconnectDepth: number = 0;
-    private reconnectPromise: Promise<void>;
+    private session: PowerShellSession;
+    private transport: SessionTransport;
+    private extension: vscode.Extension<IPowerShellExtensionClient>;
+    private registration: string;
+    private ready: () => void;
+    private attempt: Promise<void>;
+    private generation = 0;
+    private disposed = false;
+    private wakeup: ReturnType<typeof setTimeout>;
+
+    get pipeName() { return this.transport?.name; }
+    get sessionId() { return this.generation; }
+    get processId() {
+        return this.status === SessionStatus.Connected && isCurrentPowerShellSession(this.session)
+            ? this.session.pid : undefined;
+    }
 
     get status() {
         return this.sessionStatus;
     }
 
-    constructor(context: vscode.ExtensionContext, pipeName?: string) {
+    constructor(private readonly context: vscode.ExtensionContext) {
         const settings = load();
         if (settings.statusBar.statusVisibility) {
             this.statusBarItem =
@@ -40,59 +53,32 @@ export class PowerShellService {
             this.statusBarItem.command = "poshProTools.statusBarMenu";
             this.statusBarItem.show();
 
-            vscode.window.onDidChangeActiveTextEditor((textEditor) => {
+            context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((textEditor) => {
                 if (textEditor === undefined
                     || textEditor.document.languageId !== "powershell") {
                     this.statusBarItem.hide();
                 } else {
                     this.statusBarItem.show();
                 }
-            });
+            }));
 
-            context.subscriptions.push(this.statusBarItem)
+            context.subscriptions.push(this.statusBarItem);
         }
-
-        this.pipeName = pipeName || this.generatePipeName();
 
         this.setSessionStatus(SessionStatus.Initializing);
-    }
-
-    private generatePipeName(): string {
-        return randomstring.generate({
-            length: 12,
-            charset: 'alphabetic'
-        }).toLowerCase();
-    }
-
-    private resetPipeName(): void {
-        this.pipeName = this.generatePipeName();
-        Container.Log(`Generated new PowerShell Pro Tools pipe name: ${this.pipeName}`);
-    }
-
-    private getPipePath(pipeName: string, suffix: string = ""): string {
-        if (process.platform === "win32") {
-            return `\\\\.\\pipe\\${pipeName}${suffix}`;
-        }
-
-        return path.join(os.tmpdir(), `CoreFxPipe_${pipeName}${suffix}`);
-    }
-
-    private delay(ms: number): Promise<void> {
-        return new Promise(resolve => setTimeout(resolve, ms));
-    }
-
-    private async waitForPowerShellExtensionTerminal(): Promise<vscode.Terminal> {
-        for (let attempt = 0; attempt < 60; attempt++) {
-            const terminal = vscode.window.terminals.find(x => x.name.startsWith("PowerShell Extension"));
-            if (terminal) {
-                return terminal;
-            }
-
-            Container.Log("PowerShell Extension terminal is not available yet.");
-            await this.delay(1000);
-        }
-
-        throw "PowerShell Extension not found.";
+        // Observe replacement before asking Microsoft PowerShell to start.
+        context.subscriptions.push(this,
+            vscode.window.onDidCloseTerminal(terminal => {
+                if (terminal === this.session?.terminal) this.connectionLost(this.transport?.reverse);
+            }),
+            vscode.window.onDidOpenTerminal(terminal => {
+                if (this.disposed || !this.ready || this.attempt) return;
+                if (this.session && !isCurrentPowerShellSession(this.session)) {
+                    this.connectionLost(this.transport.reverse);
+                } else if (!this.session && terminal.name === "PowerShell Extension") {
+                    this.scheduleReconnect();
+                }
+            }));
     }
 
     setSessionStatus(status: SessionStatus): void {
@@ -109,14 +95,9 @@ export class PowerShellService {
             statusIconText = "$(alert) PowerShell Pro Tools";
             statusColor = "#fcc174";
             toolTip = "PowerShell Pro Tools failed to connect. Check out the Output channel for PowerShell Pro Tools for more information.";
-        } else if (status === SessionStatus.Disabled) {
-            statusIconText = "$(circle-slash) PowerShell Pro Tools";
-            statusColor = "#fcc174";
-            toolTip = "PowerShell Pro Tools is disabled because Persistent Terminal Sessions is enabled. Please disable Persistent Terminal Sessions and reload the window.";
         }
 
-        const settings = load();
-        if (settings.statusBar.statusVisibility) {
+        if (this.statusBarItem) {
             this.statusBarItem.color = statusColor;
             this.statusBarItem.text = statusIconText;
             this.statusBarItem.tooltip = toolTip;
@@ -125,261 +106,169 @@ export class PowerShellService {
         this.sessionStatus = status;
     }
 
-    Reconnect(callback): Promise<void> {
-        if (this.status === SessionStatus.Disabled) {
-            return Promise.reject("PowerShell Pro Tools is disabled.");
-        }
-
-        if (this.reconnectPromise) {
-            Container.Log("Reconnect already in progress.");
-            return this.reconnectPromise.then(() => callback());
-        }
-
-        this.reconnectPromise = this.reconnect(callback).then(() => {
-            this.reconnectPromise = null;
-        }, (error) => {
-            this.reconnectPromise = null;
-            throw error;
-        });
-
-        return this.reconnectPromise;
+    Connect(ready: () => void): Promise<void> {
+        this.ready = ready;
+        return this.Reconnect();
     }
 
-    private async reconnect(callback): Promise<void> {
-        this.setSessionStatus(SessionStatus.Initializing);
-        this.logger?.destroy();
+    Reconnect(callback?: () => void, interactive = false): Promise<void> {
+        if (this.disposed) return Promise.reject(new Error("Extension closed."));
+        clearTimeout(this.wakeup);
+        if (!this.attempt) {
+            const generation = this.generation;
+            const attempt = this.connect(generation, interactive).catch(error => {
+                if (generation === this.generation && !this.disposed) {
+                    this.retire();
+                    this.setSessionStatus(SessionStatus.Failed);
+                    Container.Log("PowerShell Pro Tools could not start. " + error);
+                }
+                throw error;
+            }).finally(() => {
+                if (this.attempt === attempt) this.attempt = undefined;
+            });
+            this.attempt = attempt;
+        }
+        return callback ? this.attempt.then(callback) : this.attempt;
+    }
 
-        for (this.reconnectDepth = 1; this.reconnectDepth <= 10; this.reconnectDepth++) {
-            try {
-                Container.Log(`Reconnect attempt ${this.reconnectDepth}.`);
-                await this.Connect(callback, true);
-                this.reconnectDepth = 0;
+    private scheduleReconnect() {
+        clearTimeout(this.wakeup);
+        this.wakeup = setTimeout(() => {
+            if (!this.disposed) this.Reconnect().catch(error => Container.Log("Reconnect failed. " + error));
+        }, 350);
+    }
+
+    connectionLost(reverse: VSCodeService) {
+        if (this.disposed || !this.transport || this.transport.reverse !== reverse) return;
+        this.retire();
+        this.setSessionStatus(SessionStatus.Initializing);
+        this.scheduleReconnect();
+    }
+
+    private retire() {
+        ++this.generation;
+        this.attempt = undefined;
+        const transport = this.transport;
+        this.transport = undefined;
+        this.session = undefined;
+        transport?.dispose();
+    }
+
+    dispose() {
+        if (this.disposed) return;
+        this.disposed = true;
+        clearTimeout(this.wakeup);
+        this.retire();
+        if (this.registration) this.extension.exports.unregisterExternalExtension(this.registration);
+    }
+
+    private check(generation: number) {
+        if (this.disposed || generation !== this.generation) throw new Error("Session superseded.");
+    }
+
+    private async wait<T>(operation: Thenable<T>, ms: number): Promise<T> {
+        let timeout: ReturnType<typeof setTimeout>;
+        try {
+            return await Promise.race([operation, new Promise<never>((_, reject) => {
+                timeout = setTimeout(() => reject(new Error("Timed out waiting for Microsoft PowerShell.")), ms);
+            })]);
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    private async identify(generation: number, interactive: boolean): Promise<PowerShellSession> {
+        if (!this.extension) {
+            this.extension = vscode.extensions.getExtension<IPowerShellExtensionClient>("ms-vscode.PowerShell") ||
+                vscode.extensions.getExtension<IPowerShellExtensionClient>("ms-vscode.PowerShell-Preview");
+        }
+        if (!this.extension) throw new Error("Install the Microsoft PowerShell extension.");
+        await this.wait(this.extension.activate(), 45000);
+        this.check(generation);
+        const api = this.extension.exports;
+        if (!this.registration) this.registration = api.registerExternalExtension("ironmansoftware.powershellprotools");
+        await this.wait(api.waitUntilStarted(this.registration), 30000);
+        this.check(generation);
+        const until = Date.now() + 15000;
+        do {
+            const session = await resolvePowerShellSession(this.extension, this.registration, interactive);
+            this.check(generation);
+            if (session && isCurrentPowerShellSession(session)) return session;
+            if (interactive) break;
+            await new Promise(resolve => setTimeout(resolve, 500));
+            this.check(generation);
+        } while (Date.now() < until);
+        throw new Error("Unable to identify the Microsoft PowerShell session. Start PowerShell, then use Show Session Menu to retry.");
+    }
+
+    private async connect(generation: number, interactive: boolean) {
+        if (this.transport && this.status === SessionStatus.Connected) {
+            if (isCurrentPowerShellSession(this.session)) {
+                await this.transport.confirm(this.session.pid);
+                this.check(generation);
                 return;
             }
-            catch (error) {
-                Container.Log(`Reconnect attempt ${this.reconnectDepth} failed. ${error}`);
-                await this.delay(5000);
-            }
-        }
-
-        Container.Log("Reconnect depth exceeded. Connection failed.");
-        this.setSessionStatus(SessionStatus.Failed);
-        throw "Reconnect depth exceeded.";
-    }
-
-    async Connect(callback, refreshPipeName: boolean = false): Promise<void> {
-        if (this.status === SessionStatus.Connected) {
-            Container.Log("Already connected to PowerShell process.");
-            callback();
+            this.connectionLost(this.transport.reverse);
             return;
         }
 
-        if (refreshPipeName) {
-            this.resetPipeName();
-        }
-
         this.setSessionStatus(SessionStatus.Initializing);
-
-        var cmdletPath = path.join(vscode.extensions.getExtension("ironmansoftware.powershellprotools").extensionPath, "Modules", "PowerShellProTools.VSCode", "PowerShellProTools.VSCode.psd1");
-        if (!fs.existsSync(cmdletPath)) {
-            cmdletPath = path.join(vscode.extensions.getExtension("ironmansoftware.powershellprotools").extensionPath, "src", "Modules", "PowerShellProTools.VSCode", "PowerShellProTools.VSCode.psd1");
-        }
-        var poshToolsModulePath = path.join(vscode.extensions.getExtension("ironmansoftware.powershellprotools").extensionPath, "Modules", "PowerShellProTools", "PowerShellProTools.psd1");
-        if (!fs.existsSync(poshToolsModulePath)) {
-            poshToolsModulePath = path.join(vscode.extensions.getExtension("ironmansoftware.powershellprotools").extensionPath, "src", "Modules", "PowerShellProTools", "PowerShellProTools.psd1");
-        }
-
-        const terminal = await this.waitForPowerShellExtensionTerminal();
-        Container.Log("Importing module in PowerShell and starting server.");
-        terminal.sendText(`Import-Module '${cmdletPath}'`, true);
-        terminal.sendText(`Import-Module '${poshToolsModulePath}'`, true);
-        terminal.sendText(`Start-PoshToolsServer -PipeName '${this.pipeName}'`, true);
-
-        const settings = load();
-
-        if (settings.clearScreenAfterLoad) {
-            terminal.sendText('Clear-Host', true);
-        }
-
-        await this.connectLogger(this.pipeName);
-        await this.invokeMethodWithRetry("Connect", []);
-
-        this.reconnectDepth = 0;
+        const session = await this.identify(generation, interactive);
+        this.check(generation);
+        const transport = new SessionTransport(randomBytes(16).toString("hex"),
+            () => this.connectionLost(transport.reverse));
+        this.transport = transport;
+        this.session = session;
+        await transport.reverse.init(session.pid);
+        this.check(generation);
+        if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell closed before startup.");
+        const modulePath = (module: string) => {
+            const relative = path.join("Modules", module, module + ".psd1");
+            const packaged = path.join(this.context.extensionPath, relative);
+            const file = fs.existsSync(packaged) ? packaged : path.join(this.context.extensionPath, "src", relative);
+            if (!fs.existsSync(file)) throw new Error("Missing PowerShell Pro Tools module " + module);
+            return "'" + file.replace(/'/g, "''") + "'";
+        };
+        const bridge = modulePath("PowerShellProTools.VSCode");
+        const tools = modulePath("PowerShellProTools");
+        session.terminal.sendText(`Import-Module ${bridge}`, true);
+        session.terminal.sendText(`Import-Module ${tools}`, true);
+        session.terminal.sendText(`Start-PoshToolsServer -PipeName '${transport.name}' -Session`, true);
+        await transport.start(session.pid);
+        this.check(generation);
+        if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell was replaced during startup.");
         this.setSessionStatus(SessionStatus.Connected);
         Container.FinishInitialize();
-        Container.Log("Connected to PowerShell process.")
-        callback();
+        this.ready();
+        Container.Log("Connected to the PowerShell session.");
+        if (load().clearScreenAfterLoad) this.SendTerminalCommand("Clear-Host");
     }
 
-    private async connectLogger(pipeName: string): Promise<void> {
-        let lastError = null;
-        for (let attempt = 0; attempt < 60; attempt++) {
-            try {
-                await this.connectLoggerPipe(pipeName);
-                return;
-            }
-            catch (error) {
-                lastError = error;
-                await this.delay(500);
-            }
+    async InvokePowerShell(command: string): Promise<any> {
+        const response = await this.invokeMethod("ExecutePowerShell", [command]);
+        if (response.Error) throw new Error(response.Error);
+        return response;
+    }
+
+    async invokeMethod(method: string, args: Array<any>, recover = true): Promise<any> {
+        const transport = this.transport;
+        if (!transport || !this.processId) {
+            if (transport && this.status === SessionStatus.Connected) this.connectionLost(transport.reverse);
+            throw new Error("PowerShell Pro Tools is not connected.");
         }
-
-        throw lastError || `Timed out connecting to log pipe for ${pipeName}.`;
-    }
-
-    private connectLoggerPipe(pipeName: string): Promise<void> {
-        return new Promise((resolve, reject) => {
-            Container.Log("Connecting log pipe to PoshTools server.");
-
-            const pipePath = this.getPipePath(pipeName, "_log");
-            const logger = net.connect(pipePath);
-            let connected = false;
-            const timeout = setTimeout(() => {
-                if (!connected) {
-                    logger.destroy();
-                    reject(`Timed out connecting to log pipe ${pipePath}.`);
-                }
-            }, 30000);
-
-            logger.once("connect", () => {
-                connected = true;
-                clearTimeout(timeout);
-                this.logger = logger;
-                resolve();
-            });
-
-            logger.on('data', (data) => {
-                try {
-                    let buff = Buffer.from(data.toString(), 'base64');
-                    let text = buff.toString('utf-8');
-                    Container.Log(text);
-                }
-                catch (e) {
-                    Container.Log("Error parsing log data. " + e);
-                }
-            });
-
-            logger.on("error", (e) => {
-                if (!connected) {
-                    clearTimeout(timeout);
-                    logger.destroy();
-                    reject(e);
-                    return;
-                }
-
-                Container.Log(`Log pipe error. ${e}`);
-            });
-        });
-    }
-
-    private async invokeMethodWithRetry(method: string, args: Array<any>): Promise<any> {
-        let lastError = null;
-        for (let attempt = 0; attempt < 60; attempt++) {
-            try {
-                return await this.invokeMethod(method, args, false);
+        try {
+            const timeout = method === "GenerateWinForm" || method === "InstallModule" ? 600000 : 30000;
+            const result = await transport.request(method, args, timeout);
+            if (this.transport !== transport || !this.processId) throw new Error("PowerShell session changed.");
+            return result;
+        } catch (error) {
+            // Delivery may already have happened. Revalidate the session for future
+            // operations without replaying this request, especially a file write.
+            if (recover && this.transport === transport && !this.attempt) {
+                this.Reconnect().catch(reason => Container.Log("Session check failed. " + reason));
             }
-            catch (error) {
-                lastError = error;
-                await this.delay(500);
-            }
+            throw error;
         }
-
-        throw lastError || `Timed out invoking ${method}.`;
-    }
-
-    InvokePowerShell(command: string): Promise<any> {
-        return new Promise((resolve, reject) => {
-            this.invokeMethod("ExecutePowerShell", [command]).then(response => {
-                if (response.error) {
-                    Container.Log("Error executing PowerShell command: " + response.error);
-                    vscode.window.showErrorMessage(response.error);
-                    reject();
-                }
-                else {
-                    resolve(response);
-                }
-            })
-        });
-    }
-
-    invokeMethod(method: string, args: Array<any>, retryOnFailure: boolean = true): Promise<any> {
-        return new Promise((resolve, reject) => {
-            if (this.status === SessionStatus.Failed || this.status === SessionStatus.Disabled) {
-                reject(`PowerShell Pro Tools is not connected. Status: ${this.status}.`);
-                return;
-            }
-
-            var pipePath = this.getPipePath(this.pipeName);
-            var client: net.Socket;
-            var settled = false;
-            const connectTimeout = setTimeout(() => {
-                settled = true;
-                client?.destroy();
-                reject(`Timed out connecting to named pipe ${pipePath} for ${method}.`);
-            }, 30000);
-
-            client = net.connect(pipePath, function () {
-                if (settled) {
-                    return;
-                }
-
-                clearTimeout(connectTimeout);
-                const request = {
-                    method,
-                    args
-                };
-
-                const json = JSON.stringify(request);
-                let buf = Buffer.from(json);
-                let encodedData = buf.toString('base64');
-
-                client.write(encodedData + "\r\n");
-            });
-
-            client.on("error", (e) => {
-                if (settled) {
-                    return;
-                }
-
-                settled = true;
-                clearTimeout(connectTimeout);
-                Container.Log(`Invoke method: ${method} Error sending data on named pipe. ${e}`);
-                client.destroy();
-                if ((e as any).code === "ETIMEDOUT") {
-                    reject(e);
-                    return;
-                }
-
-                if (!retryOnFailure) {
-                    reject(e);
-                    return;
-                }
-
-                this.Reconnect(() => { }).then(() => {
-                    return this.invokeMethod(method, args, false);
-                }).then(any => resolve(any), error => reject(error));
-            });
-
-            client.on('data', (data) => {
-                if (settled) {
-                    return;
-                }
-
-                settled = true;
-                clearTimeout(connectTimeout);
-                try {
-                    let buff = Buffer.from(data.toString(), 'base64');
-                    let text = buff.toString('utf-8');
-                    var response = JSON.parse(text);
-                    resolve(response);
-                }
-                catch (error) {
-                    reject(error);
-                }
-
-                client.destroy();
-            });
-        });
     }
 
     async Package(packageConfig: string): Promise<any> {
@@ -753,12 +642,8 @@ export class PowerShellService {
         return result.Data;
     }
 
-    SendTerminalCommand(command: string) {
-        var terminal = vscode.window.terminals.find(x => x.name.startsWith("PowerShell Extension"));
-        if (terminal == null) {
-            return;
-        }
-
-        terminal.sendText(command, true);
+    SendTerminalCommand(command: string, addNewLine = true) {
+        if (!this.processId) throw new Error("PowerShell Pro Tools is not connected.");
+        this.session.terminal.sendText(command, addNewLine);
     }
 }

@@ -20,7 +20,7 @@ $pwsh = (Get-Command pwsh.exe -CommandType Application | Select-Object -First 1)
 $moduleBase = Join-Path $PSHOME Modules
 @{path=$pwsh;version=(Get-Item $pwsh).VersionInfo.ProductVersion;moduleSource='packaging host';host=$PSHOME;moduleBase=$moduleBase;product=$env:CHECKOUT;validation=$env:GITHUB_SHA} | ConvertTo-Json | Set-Content "$results/environment.json"
 $small = "$root/Minimal.ps1"
-Set-Content $small "'minimal fixture'"
+Set-Content $small '[IO.File]::WriteAllText($env:PPT_MINIMUM, $PSVersionTable.PSVersion.ToString())'
 foreach ($name in 'implicit','explicit') {
     $settings=@{Enabled=$true}
     if ($name -eq 'explicit') { $settings.DotNetVersion='net472' }
@@ -28,6 +28,13 @@ foreach ($name in 'implicit','explicit') {
     $dest=Join-Path $root $name
     try { Merge-Script -Config @{Root=$small;OutputPath=$dest;Package=$settings} -Verbose -ErrorAction Continue *>&1 | ForEach-Object {$messages.Add($_.ToString())} } catch { $messages.Add($_.Exception.ToString()) }
     $messages | Set-Content "$results/$name.log"
+    $env:PPT_MINIMUM = Join-Path $dest 'minimum.txt'
+    if (Test-Path -LiteralPath "$dest/Minimal.exe") {
+        $proc = Start-Process "$dest/Minimal.exe" -WorkingDirectory $dest -WindowStyle Hidden -PassThru
+        if (!$proc.WaitForExit(30000)) { $proc.Kill($true); throw 'Minimal executable timed out' }
+        if ($proc.ExitCode -ne 0 -or (Get-Content $env:PPT_MINIMUM -Raw) -notlike '5.1.*') { throw 'Minimal executable failed' }
+        Write-Host "Minimal executable $name ran in Windows PowerShell 5.1"
+    }
     [pscustomobject]@{name=$name;exe=(Test-Path "$dest/Minimal.exe");messages=@($messages|Where-Object {$_ -match 'Error|fail|reference|exception'} | Select-Object -Last 3)} | ConvertTo-Json | Set-Content "$results/$name.json"
 }
 
@@ -130,6 +137,12 @@ function Test-PackageCase {
     $deploy=@(if (Test-Path "$env:PPT_CAPTURE/publish.txt") {Get-Content "$env:PPT_CAPTURE/publish.txt"})
     $record = [pscustomobject]@{
         StageWarnings=$warningsFromStage.ToArray()
+        Variant=$env:VARIANT
+        Mode=$(if (Test-Path "$env:PPT_CAPTURE/publish-mode.txt") { Get-Content "$env:PPT_CAPTURE/publish-mode.txt" })
+        PublishCount=@($deploy | Sort-Object -Unique).Count
+        ExtractionCount=$extracted.Count
+        MatchingModuleFiles=@($moduleFiles | Where-Object matchesPathPwsh).Count
+        ModuleFileCount=@($moduleFiles).Count
         Restored=$restored
         Published=@($deploy | Where-Object {$_ -match 'WinHttpHandler|Cryptography\.(Pkcs|Xml)\.'})
         Extracted=@($extracted | Where-Object { [IO.Path]::GetFileNameWithoutExtension($_.Name) -in $affected } | ForEach-Object { "$($_.Name) $($_.FileVersion)" })
@@ -215,3 +228,19 @@ foreach ($row in $cases) {
 
 if ($cases | Where-Object { !$_.Captured }) { throw 'Missing generated project, publish, extraction or load inventory' }
 if ($cases | Where-Object { @($_.Imports | Where-Object {$_ -like 'ok|*'}).Count -ne 2 }) { throw 'Module imports require investigation' }
+
+foreach ($name in 'implicit','explicit') {
+    $row = Get-Content "$results/$name.json" -Raw | ConvertFrom-Json
+    if (!$row.exe -or $row.messages -match 'Failed to find the developer pack|Object reference') { throw "Minimal target failed $name" }
+}
+foreach ($row in $cases) {
+    if ($row.StageWarnings.Count -ne 0 -or $row.CompatibilityWarnings.Count -ne 0) { throw "Incorrect target diagnostics for $($row.Case)" }
+    if (!$row.ModuleFileCount -or $row.MatchingModuleFiles -ne $row.ModuleFileCount) { throw "Module provenance changed for $($row.Case)" }
+    if ($row.Package.PowerShellVersion -eq '7.6.7') {
+        if ('NU1902' -notin $row.Diagnostics -or [bool]$row.Package.Lightweight -ne ('NU1903' -in $row.Diagnostics)) { throw 'Advisory control changed' }
+    } elseif ($row.Diagnostics -match '^NU19' -or $row.Advisories.Count) { throw "Unexpected advisory $($row.Case)" }
+    if ($row.Package.PowerShellVersion -eq '7.6.11' -and 'System.Net.Http.WinHttpHandler/10.0.16' -notin $row.Restored) { throw 'Missing serviced package' }
+    if ($env:VARIANT -eq 'native') {
+        if ('NETSDK1244' -in $row.Diagnostics -or $row.Extracted.Count -ne 0 -or $row.Mode -notmatch '\|(?:false)?\|true\|true$') { throw 'Expected native-only extraction' }
+    } elseif ('NETSDK1244' -notin $row.Diagnostics -or $row.Extracted.Count -ne 3) { throw 'Expected complete extraction' }
+}

@@ -23,8 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: sdk-graph
-            source: '3ca52c1e05b87138cdfaa7b6036c57fda9abf56d'
+          - variant: complete
+            source: 'f895499a208914b6237967623177393b94897e6a'
+            fixed: 'yes'
+            net10fix: 'yes'
+          - variant: native
+            source: 'f895499a208914b6237967623177393b94897e6a'
             fixed: 'yes'
             net10fix: 'yes'
     defaults:
@@ -84,9 +88,24 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           Set-Location "$env:RUNNER_TEMP/product/PowerShellToolsPro.Cmdlets"
           if ((git rev-parse HEAD) -ne $env:CHECKOUT -or (git status --porcelain) -or (dotnet --version) -ne '11.0.101') { throw 'Unexpected product or SDK' }
+          if ($env:VARIANT -eq 'native') {
+              # One experimental publishing option in this disposable checkout only.
+              $file = (Resolve-Path '../PowerShellToolsPro.Packager/Compiler.cs').Path
+              $text = [IO.File]::ReadAllText($file)
+              $from = '-p:IncludeAllContentForSelfExtract=true'
+              $to = '-p:IncludeNativeLibrariesForSelfExtract=true'
+              if ([regex]::Matches($text, $from).Count -ne 1) { throw 'Unexpected compiler source' }
+              [IO.File]::WriteAllText($file, $text.Replace($from,$to), [Text.UTF8Encoding]::new($true))
+              git diff -- ../PowerShellToolsPro.Packager/Compiler.cs
+          }
           dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
           dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/module"
-          git diff --exit-code HEAD
+          if ($env:VARIANT -eq 'native') {
+              if ([IO.File]::ReadAllText($file) -cne $text.Replace($from, $to)) { throw 'Unexpected compiler drift' }
+              git diff --exit-code HEAD -- :/ ':(exclude,top)PowerShellToolsPro.Packager/Compiler.cs'
+          } else { git diff --exit-code HEAD }
+      - name: Verify PowerShell version selection without launching Visual Studio
+        run: ./.github/tests/generated/Selection.ps1 -Product "$env:RUNNER_TEMP/product" -Report "$env:RUNNER_TEMP/selection.json" -Candidate
       - name: Exercise generated Windows executables and verify runtime versions
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

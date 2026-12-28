@@ -69,7 +69,7 @@ Binds the server to the current VS Code runspace and replaces any earlier sessio
 
 ```yaml
 Type: System.Management.Automation.SwitchParameter
-DefaultValue: False
+DefaultValue: ''
 SupportsWildcards: false
 Aliases: []
 ParameterSets:

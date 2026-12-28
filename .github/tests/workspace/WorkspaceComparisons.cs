@@ -122,6 +122,31 @@ public class WorkspaceComparisons
     }
 
     [Fact]
+    public void MultipleRootsAndDirectoryDeletion()
+    {
+        var sub=Directory.CreateDirectory(Path.Combine(root,"child")).FullName;
+        var file=Fixture(@"child\file.ps1","$before=1");
+        Fixture("root.ps1","$keep=1");
+        var sibling=Directory.CreateDirectory(root+"-other").FullName;
+        var index=new WorkspaceAnalysisService();
+        var primary=index.AddWorkspace(root);
+        var nested=index.AddWorkspace(sub);
+        var separate=index.AddWorkspace(sibling);
+        File.WriteAllText(file,"$after=1");
+        index.AnalyzeFile(file);
+        Assert.Contains(primary.Variables,x=>x.Name=="after");
+        var nestedUpdated=nested.Variables.Any(x=>x.Name=="after");
+        File.Delete(file);
+        Directory.Delete(sub);
+        index.AnalyzeFile(sub);
+        Assert.Single(primary.Variables);
+        Assert.Empty(separate.Variables);
+        Report("roots",new {nestedUpdated,nestedRemaining=nested.Variables.Count});
+        Assert.Equal(Fixed,nestedUpdated);
+        Assert.Equal(Fixed,nested.Variables.Count==0);
+    }
+
+    [Fact]
     public async Task WorkspaceRemovalOverRealPipe()
     {
         var server=new PoshToolsServer();
@@ -144,6 +169,10 @@ public class WorkspaceComparisons
             var answer=await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(8));
             return method=="exit" ? null : JObject.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(answer)));
         }
+        var drain=log.CopyToAsync(Stream.Null);
+        var reflection=typeof(PoshToolsServer).GetMethods().Where(m=>m.DeclaringType==typeof(PoshToolsServer)).Select(m=>new {m.Name,m.IsGenericMethod,signature=m.ToString()}).ToArray();
+        Report("reflection",reflection);
+        var overload=await Invoke("ExecutePowerShell","$PID");
         var result=await Invoke("RemoveWorkspaceFolder",root);
         var removed=index.GetWorkspace(root)==null;
         var otherKept=index.GetWorkspace(second)!=null;
@@ -151,7 +180,7 @@ public class WorkspaceComparisons
         var healthy=await Invoke("GetPowerShellProcessPath");
         await Invoke("exit");
         await serving.WaitAsync(TimeSpan.FromSeconds(8));
-        Report("rpc",new {result,removed,otherKept,unknown,healthy});
+        Report("rpc",new {result,removed,otherKept,unknown,healthy,overload});
         Assert.Equal(Fixed,removed);
         Assert.True(otherKept);
         Assert.Contains("Method not found",(string)unknown["Error"]);

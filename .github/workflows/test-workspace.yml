@@ -44,7 +44,7 @@ jobs:
           $client=Get-Content vscode/powershellprotools/src/services/powershellservice.ts -Raw
           $server=Get-Content HostInjection/PoshToolsServer.cs -Raw
           $names=@([regex]::Matches($client,'invokeMethod(?:WithRetry)?\(\s*["'']([^"'']+)') | ForEach-Object {$_.Groups[1].Value} | Sort-Object -Unique)
-          $methods=@([regex]::Matches($server,'(?m)^\s*public\s+[^\r\n\(]+\s+(\w+)\(') | ForEach-Object {$_.Groups[1].Value} )
+          $methods=@([regex]::Matches($server,'(?m)^\s*public\s+[^\r\n\(]+\s+(\w+)(?:<\w+>)?\(') | ForEach-Object {$_.Groups[1].Value} )
           $duplicates=@($methods | Group-Object | Where-Object Count -gt 1 | Select-Object -ExpandProperty Name)
           $missing=@($names | Where-Object {$_ -cnotin $methods})
           @{product=$env:SOURCE;validation=$env:GITHUB_SHA;client=$names;server=$methods;unmatched=$missing;overloaded=$duplicates} | ConvertTo-Json | Set-Content "$env:PPT_REPORTS/contracts.json"
@@ -62,7 +62,7 @@ jobs:
           dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
           dotnet test $project -c Release --no-restore --no-build --logger "trx;LogFileName=workspace.trx" --results-directory "$env:PPT_REPORTS" --blame-hang-timeout 80s
           $counts=([xml](Get-Content "$env:PPT_REPORTS/workspace.trx" -Raw)).TestRun.ResultSummary.Counters
-          if ($counts.total -ne 52 -or $counts.passed -ne 52) {throw 'Unexpected host suite'}
+          if ($counts.total -ne 53 -or $counts.passed -ne 53) {throw 'Unexpected host suite'}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

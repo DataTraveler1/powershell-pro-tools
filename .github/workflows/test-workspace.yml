@@ -1,0 +1,72 @@
+name: Compare workspace analysis, rename and RPC behavior
+on:
+  push:
+    branches: [test/tools07-workspace]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  workspace:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+            fixed: 'no'
+            label: original
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      SIGNING_CODE: 'false'
+      SOURCE: ${{ matrix.revision }}
+      PPT_FIXED: ${{ matrix.fixed }}
+      PPT_REPORTS: ${{ runner.temp }}/reports
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Verify locked host inputs and compare client RPC names
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --detach "$env:RUNNER_TEMP/source" $env:SOURCE
+          Set-Location "$env:RUNNER_TEMP/source"
+          if ((git rev-parse HEAD) -ne $env:SOURCE -or (git status --porcelain)) { throw 'Wrong workspace content' }
+          $null=New-Item -Type Directory -Path $env:PPT_REPORTS
+          $client=Get-Content vscode/powershellprotools/src/services/powershellservice.ts -Raw
+          $server=Get-Content HostInjection/PoshToolsServer.cs -Raw
+          $names=@([regex]::Matches($client,'invokeMethod(?:WithRetry)?\(\s*["'']([^"'']+)') | ForEach-Object {$_.Groups[1].Value} | Sort-Object -Unique)
+          $methods=@([regex]::Matches($server,'(?m)^\s*public\s+[^\r\n\(]+\s+(\w+)\(') | ForEach-Object {$_.Groups[1].Value} | Sort-Object -Unique)
+          $missing=@($names | Where-Object {$_ -cnotin $methods})
+          @{product=$env:SOURCE;validation=$env:GITHUB_SHA;client=$names;server=$methods;unmatched=$missing} | ConvertTo-Json | Set-Content "$env:PPT_REPORTS/contracts.json"
+          Write-Host "Client literal calls $($names.Count), unmatched $missing"
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          git diff --exit-code -- '*/packages.lock.json'
+      - name: Run bounded filesystem and real named pipe comparisons
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/source"
+          $env:PSModuleAnalysisCachePath="$env:RUNNER_TEMP/host.cache"
+          Copy-Item "$env:GITHUB_WORKSPACE/.github/tests/workspace/WorkspaceComparisons.cs" PowerShellProTools.Host.Tests/
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
+          dotnet test $project -c Release --no-restore --no-build --logger "trx;LogFileName=workspace.trx" --results-directory "$env:PPT_REPORTS" --blame-hang-timeout 80s
+          $counts=([xml](Get-Content "$env:PPT_REPORTS/workspace.trx" -Raw)).TestRun.ResultSummary.Counters
+          if ($counts.total -ne 52 -or $counts.passed -ne 52) {throw 'Unexpected host suite'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: workspace-${{ matrix.label }}
+          path: |
+            ${{ runner.temp }}/reports/*.json
+            ${{ runner.temp }}/reports/*.trx
+          retention-days: 14
+          if-no-files-found: error

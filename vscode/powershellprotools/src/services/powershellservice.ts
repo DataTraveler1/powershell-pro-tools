@@ -513,7 +513,10 @@ export class PowerShellService {
     }
 
     async GenerateTool(codeFilePath: string, formPath: string): Promise<any> {
-        await this.invokeMethod("GenerateWinForm", [codeFilePath, formPath, true]);
+        const response = await this.invokeMethod("GenerateWinForm", [codeFilePath, formPath, true], false);
+        if (response.Error) {
+            throw new Error(response.Error);
+        }
     }
 
     async ShowFormDesigner(codeFilePath: string, designerFilePath: string): Promise<any> {

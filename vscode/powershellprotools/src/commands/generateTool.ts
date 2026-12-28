@@ -23,6 +23,17 @@ export function generateTool() {
         const exePath = fsPath.replace(/\.ps1$/i, '.form.exe');
 
         try {
+            const designerPath = fsPath.replace(/\.ps1$/i, '.form.designer.ps1');
+            const existing = [formPath, designerPath, exePath].filter(file => fs.existsSync(file));
+            if (existing.length) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Generate Tool will overwrite the following files.\n${existing.join('\n')}`,
+                    { modal: true }, 'Overwrite');
+                if (choice !== 'Overwrite') {
+                    return;
+                }
+            }
+
             // Older servers can return success after writing just the form scripts.
             const previous = fs.existsSync(exePath) ? fs.statSync(exePath) : undefined;
             await Container.PowerShellService.GenerateTool(fsPath, formPath);

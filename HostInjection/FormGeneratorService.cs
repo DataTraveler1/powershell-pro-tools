@@ -2,6 +2,8 @@
 using PowerShellProTools.Common;
 using System;
 using System.Collections;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Management.Automation;
 
@@ -11,6 +13,11 @@ namespace PowerShellProTools.Host
     {
         public void GenerateWinForm(string codeFilePath, string formPath, bool package)
         {
+            if (package)
+            {
+                RequireDotNetSdk();
+            }
+
             var formGenerator = new FormGenerator();
 
             var text = File.ReadAllText(codeFilePath);
@@ -29,6 +36,31 @@ namespace PowerShellProTools.Host
             if (package)
             {
                 PackageForm(path);
+            }
+        }
+
+        private static void RequireDotNetSdk()
+        {
+            // Check in the packaging host before writing either script. Do not start the packager's installer.
+            var startInfo = new ProcessStartInfo("dotnet", "--version")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            try
+            {
+                using (var process = Process.Start(startInfo))
+                {
+                    if (process == null || !process.WaitForExit(15000) || process.ExitCode != 0)
+                    {
+                        throw new InvalidOperationException("Generate Tool requires a working .NET SDK on PATH.");
+                    }
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                throw new InvalidOperationException("Generate Tool requires a working .NET SDK on PATH.", ex);
             }
         }
 

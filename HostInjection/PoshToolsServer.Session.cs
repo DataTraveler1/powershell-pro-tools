@@ -46,6 +46,14 @@ namespace PowerShellToolsPro
             catch (ObjectDisposedException) { }
         }
 
+        private void CloseWorker()
+        {
+            // A command can be blocking the dispatch loop. Signal only the runspace
+            // created for this server, never the editor runspace which launched it.
+            try { _runspace.CloseAsync(); }
+            catch (InvalidOperationException) { } // Already closing or disposed.
+        }
+
         private void ServeSession(string pipeName)
         {
             var lifetime = _sessionLifetime.Token;
@@ -144,6 +152,8 @@ Get-Runspace | Where-Object {
             if (_runspace != null) return false;
             _runspace = RunspaceFactory.CreateRunspace();
             _runspace.Open();
+            _sessionLifetime.Token.Register(CloseWorker);
+            _sessionLifetime.Token.ThrowIfCancellationRequested();
             RequireEditorRunspace();
 
             var manifest = Path.Combine(Path.GetDirectoryName(typeof(PoshToolsServer).Assembly.Location),

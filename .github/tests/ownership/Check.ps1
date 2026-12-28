@@ -112,5 +112,24 @@ Assert-Observed ($stopped -and !(Test-Path -LiteralPath $stage)) 'cancellation r
 $null = New-FixtureHost 'service' -Service
 $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $env:RUNNER_TEMP 'extract-native'
 $coreExe = New-FixtureHost 'core' -Core
-$corePath = Read-Fixture (Start-Fixture $coreExe)
-Assert-Observed (!(Test-Path -LiteralPath "$corePath/EmbeddedFixture.psm1")) 'core fixture module removed'
+$child = Start-Fixture $coreExe
+if (!$child.WaitForExit(60000)) { $child.Kill($true); throw 'Core host deadline' }
+if ($child.ExitCode -eq 0) {
+    $corePath = Read-Fixture $child
+    Assert-Observed (!(Test-Path -LiteralPath "$corePath/EmbeddedFixture.psm1")) 'core fixture module removed'
+} else {
+    # A machine that rejects unsigned script modules should still clean the owned files.
+    $diagnostic = Get-Content "$fixture/$($child.Id).error" -Raw
+    $root = (Get-Content "$fixture/$($child.Id).started" -Raw).Split(';') | Where-Object { $_.StartsWith($temp.FullName+'\') }
+    Assert-Observed ($diagnostic -match 'PSSecurityException.*EmbeddedFixture.psm1.*running scripts is disabled' -and
+        $root -and !(Test-Path -LiteralPath $root)) 'policy denied script module and staging was cleaned'
+}
+Set-Content -LiteralPath $source -Value @'
+$ErrorActionPreference = 'Stop'
+$m = Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop -PassThru
+if ((ConvertTo-Json @{value=21}) -notmatch '21') { throw 'Missing function' }
+[IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", 'embedded|' + $m.ModuleBase)
+'@
+$utility = New-FixtureHost 'utility' -Core -Empty
+$location = Read-Fixture (Start-Fixture $utility)
+Assert-Observed (!(Test-Path -LiteralPath $location)) 'built-in module executed from the bundle and cleanup completed'

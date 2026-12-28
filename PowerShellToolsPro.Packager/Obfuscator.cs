@@ -9,8 +9,6 @@ namespace PowerShellToolsPro.Packager
 {
     public class Obfuscator
     {
-        private readonly string ObfuscarPath = Path.Combine(Path.GetTempPath(), "Obfuscar.Console.exe");
-
         public string Obfuscate(string assemblyPath, string destinationPath, string powerShellVersion)
         {
             if (powerShellVersion == "Windows PowerShell")
@@ -28,40 +26,27 @@ namespace PowerShellToolsPro.Packager
 
         public void ObfuscateWinPS(string assemblyPath, string destinationPath)
         {
-            ExtractObfuscar();
-            var configurationFile = MakeConfigurationFile(assemblyPath);
-            RunObfuscar(configurationFile);
-            CopyToDestinationDirectory(assemblyPath, destinationPath);
-
-            if (Output != null)
-                Output(this, "Obfuscation complete: " + destinationPath);
-
-            Cleanup(configurationFile, assemblyPath);
+            using (var workspace = new Workspace(assemblyPath))
+            {
+                ExtractObfuscar(workspace.ToolPath);
+                RunObfuscar(workspace.ToolPath, workspace.ConfigPath);
+                File.Copy(workspace.OutputPath, Path.Combine(destinationPath, Path.GetFileName(assemblyPath)), true);
+                Output?.Invoke(this, "Obfuscation complete: " + destinationPath);
+            }
         }
 
         public string ObfuscatePS(string assemblyPath, string destinationPath)
         {
-            var original = assemblyPath;
-            assemblyPath = assemblyPath.Replace(".exe", ".dll");
-            var rootPath = Path.Combine(Path.GetDirectoryName(assemblyPath), ".config");
-            if (Directory.Exists(rootPath))
+            var dllPath = Path.ChangeExtension(assemblyPath, ".dll");
+            using (var workspace = new Workspace(dllPath))
             {
-                Directory.Delete(rootPath, true);
+                StartDotNet("new tool-manifest", workspace.Root);
+                StartDotNet("tool install --local Obfuscar.GlobalTool --version 2.2.33", workspace.Root);
+                StartDotNet($"tool run obfuscar.console \"{workspace.ConfigPath}\"", workspace.Root);
+                File.Copy(workspace.OutputPath, dllPath, true);
+                Output?.Invoke(this, "Obfuscation complete: " + destinationPath);
             }
-
-            StartDotNet("new tool-manifest", Path.GetDirectoryName(assemblyPath));
-            StartDotNet("tool install --local Obfuscar.GlobalTool --version 2.2.33", Path.GetDirectoryName(assemblyPath));
-            var configurationFile = MakeConfigurationFile(assemblyPath);
-            StartDotNet($"tool run obfuscar.console \"{configurationFile}\"", Path.GetDirectoryName(assemblyPath));
-
-            var tempPath = Path.Combine(Path.GetTempPath(), Path.GetFileName(assemblyPath));
-            File.Delete(assemblyPath);
-            File.Move(tempPath, assemblyPath);
-
-            if (Output != null)
-                Output(this, "Obfuscation complete: " + destinationPath);
-
-            return original;
+            return assemblyPath;
         }
 
         public event EventHandler<string> Output;
@@ -102,10 +87,10 @@ namespace PowerShellToolsPro.Packager
             return output;
         }
 
-        private void RunObfuscar(string configurationFile)
+        private void RunObfuscar(string toolPath, string configurationFile)
         {
             var process = new Process();
-            process.StartInfo = new ProcessStartInfo(ObfuscarPath, "\"" + configurationFile + "\"");
+            process.StartInfo = new ProcessStartInfo(toolPath, "\"" + configurationFile + "\"");
             process.EnableRaisingEvents = true;
             process.StartInfo.UseShellExecute = false;
             process.StartInfo.CreateNoWindow = true;
@@ -126,11 +111,11 @@ namespace PowerShellToolsPro.Packager
             }
         }
 
-        private void ExtractObfuscar()
+        private void ExtractObfuscar(string toolPath)
         {
             using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("PowerShellToolsPro.Packager.Obfuscar.Console.exe"))
             {
-                using (var file = new FileStream(ObfuscarPath, FileMode.Create, FileAccess.Write))
+                using (var file = new FileStream(toolPath, FileMode.CreateNew, FileAccess.Write))
                 {
                     resource.CopyTo(file);
                 }
@@ -143,52 +128,68 @@ namespace PowerShellToolsPro.Packager
             StartDotNet("tool install --local Obfuscar.GlobalTool --version 2.2.33", Path.GetDirectoryName(path));
         }
 
-        internal static string MakeConfigurationFile(string assemblyPath)
+        private sealed class Workspace : IDisposable
         {
-            var assemblyFileInfo = new FileInfo(assemblyPath);
-            var tempPath = Path.GetTempPath();
+            public string Root { get; }
+            public string ToolPath { get; }
+            public string ConfigPath { get; }
+            public string OutputPath { get; }
 
-            var configurationFile = new XDocument(
-                new XElement("Obfuscator", 
-                    new XElement("Var", new XAttribute("name", "InPath"), new XAttribute("value", assemblyFileInfo.DirectoryName)),
-                    new XElement("Var", new XAttribute("name", "OutPath"), new XAttribute("value", tempPath)),
-                    new XElement("Var", new XAttribute("name", "UseUnicodeNames"), new XAttribute("value", "true")),
-                    new XElement("Module", new XAttribute("file", "$(InPath)\\" + assemblyFileInfo.Name))
-                )
-            );
-
-            var configurationTempFile = Path.GetTempFileName();
-            File.WriteAllText(configurationTempFile, configurationFile.ToString());
-
-            return configurationTempFile;
-        }
-
-        private void Cleanup(string configurationFile, string assemblyPath)
-        {
-            var assemblyFileInfo = new FileInfo(assemblyPath);
-            var tempPath = Path.GetTempPath();
-
-            try
+            public Workspace(string assemblyPath)
             {
-                File.Delete(configurationFile);
-                File.Delete(ObfuscarPath);
-                File.Delete(Path.Combine(tempPath, assemblyFileInfo.Name));
+                var assembly = new FileInfo(assemblyPath);
+                Root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+                ToolPath = Path.Combine(Root, "Obfuscar.Console.exe");
+                ConfigPath = Path.Combine(Root, "obfuscar.xml");
+                var output = Path.Combine(Root, "out");
+                OutputPath = Path.Combine(output, assembly.Name);
+
+                if (Directory.Exists(Root)) throw new IOException("Unexpected tool workspace.");
+                Directory.CreateDirectory(Root);
+                try
+                {
+                    Directory.CreateDirectory(output);
+                    var config = new XDocument(
+                        new XElement("Obfuscator",
+                            new XElement("Var", new XAttribute("name", "InPath"), new XAttribute("value", assembly.DirectoryName)),
+                            new XElement("Var", new XAttribute("name", "OutPath"), new XAttribute("value", output)),
+                            new XElement("Var", new XAttribute("name", "UseUnicodeNames"), new XAttribute("value", "true")),
+                            new XElement("Module", new XAttribute("file", "$(InPath)\\" + assembly.Name))));
+                    using (var stream = File.Open(ConfigPath, FileMode.CreateNew, FileAccess.Write))
+                    {
+                        config.Save(stream);
+                    }
+                }
+                catch
+                {
+                    Dispose();
+                    throw;
+                }
             }
-            catch
+
+            public void Dispose()
             {
-                if (Output != null)
-                    Output(this, "Failed to clean up configuration file or Obfuscar.");
+                try
+                {
+                    if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0) return;
+                    File.Delete(ConfigPath);
+                    File.Delete(ToolPath);
+                    CleanFolder(Path.Combine(Root, ".config"), "dotnet-tools.json");
+                    CleanFolder(Path.GetDirectoryName(OutputPath), Path.GetFileName(OutputPath), "Mapping.txt");
+                    Directory.Delete(Root);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Trace.TraceWarning(ex.Message);
+                }
             }
-        }
 
-        private void CopyToDestinationDirectory(string assemblyPath, string destinationPath)
-        {
-            var assemblyFileInfo = new FileInfo(assemblyPath);
-            var tempPath = Path.GetTempPath();
-
-            var fullDestPath = Path.Combine(destinationPath, assemblyFileInfo.Name);
-
-            File.Copy(Path.Combine(tempPath, assemblyFileInfo.Name), fullDestPath, true);
+            private static void CleanFolder(string folder, params string[] names)
+            {
+                if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+                foreach (var name in names) File.Delete(Path.Combine(folder, name));
+                Directory.Delete(folder);
+            }
         }
     }
 }

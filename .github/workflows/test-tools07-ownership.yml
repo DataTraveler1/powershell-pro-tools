@@ -7,7 +7,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   SIGNING_CODE: 'false'
-  SOURCE: d3de19606778f88986e36dd56464c52dd7be1c0e
+  SOURCE: 3e43532af33065c1bd0a8b8c4ae03e42d9bc60e6
 jobs:
   stage:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
@@ -35,6 +35,8 @@ jobs:
         run: ./.github/tests/ownership/Cmdlets.ps1
       - name: Check isolated host cache failures and retry with local data only
         run: ./.github/tests/ownership/Cache.ps1
+      - name: Compare simultaneous tool workspaces without running external tools
+        run: ./.github/tests/ownership/Tool.ps1
       - name: Exercise isolated staging contracts
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

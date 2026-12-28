@@ -1,7 +1,7 @@
-name: Verify PowerShell identity across VS Code versions
+name: Observe busy PowerShell console input
 on:
   push:
-    branches: [test/tools07-identity-compat]
+    branches: [test/tools07-identity-busy]
 permissions:
   contents: read
 jobs:
@@ -13,14 +13,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {editor: '1.94.0', extension: '2024.4.0'}
           - {editor: '1.96.0', extension: '2025.0.0'}
-          - {editor: '1.101.0', extension: '2025.4.0'}
-          - {editor: '1.114.0', extension: '2026.1.2'}
-          - {editor: '1.151.1', extension: '2024.4.0'}
-          - {editor: '1.151.1', extension: '2025.0.0'}
+          - {editor: '1.151.1', extension: '2025.4.0'}
+          - {editor: '1.151.1', extension: '2026.1.2'}
     env:
-      PRODUCT: 88efa1afb7a1caf8e3eacc6e7acea1822cdcee0e
+      PRODUCT: ec114c1782fc1d5ed5c1a82e331f4cbb4d04eb6d
       SIGNING_CODE: 'false'
       PSEXT: ${{ matrix.extension }}
       EDITOR: ${{ matrix.editor }}
@@ -46,5 +43,5 @@ jobs:
           npm ci --no-audit --no-fund
           npm run compile
           node "$env:GITHUB_WORKSPACE/.github/tests/identity-compat/bundle.cjs"
-      - name: Observe pairing on live PowerShell launch, restart and debugging
+      - name: Observe input requests during a controlled non-debug script
         run: ./.github/tests/identity-compat/Run.ps1

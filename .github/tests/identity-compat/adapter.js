@@ -7,12 +7,14 @@ function wrap(terminal) {
         get creationOptions() { return terminal.creationOptions; },
         get exitStatus() { return terminal.exitStatus; },
         get processId() { return terminal.processId; },
-        sendText() { events.writes.push({terminal,debug:!!vscode.debug.activeDebugSession}); }
+        sendText() { events.writes.push({terminal,debug:!!vscode.debug.activeDebugSession,busy:events.busy()}); }
     });
     return wrappers.get(terminal);
 }
 exports.window = {
     get terminals() { return vscode.window.terminals.map(wrap); },
+    onDidStartTerminalShellExecution:vscode.window.onDidStartTerminalShellExecution,
+    onDidEndTerminalShellExecution:vscode.window.onDidEndTerminalShellExecution,
     onDidOpenTerminal:vscode.window.onDidOpenTerminal,
     onDidCloseTerminal:vscode.window.onDidCloseTerminal,
     async showQuickPick(items) {

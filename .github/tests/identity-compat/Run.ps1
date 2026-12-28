@@ -39,9 +39,9 @@ if ((Get-FileHash "$root/editor.zip").Hash -ne $editor.sha256hash) { throw 'Unex
     'terminal.integrated.confirmOnExit'='never'; 'terminal.integrated.confirmOnKill'='never'
     'terminal.integrated.enablePersistentSessions'=$true
 } | ConvertTo-Json | Set-Content "$user/User/settings.json"
-Copy-Item "$PSScriptRoot/probe.js","$PSScriptRoot/adapter.js","$root/probes/*.js" $probe
+Copy-Item "$PSScriptRoot/busy.js","$PSScriptRoot/adapter.js","$root/probes/*.js" $probe
 @{
-    name='ppt-probe'; publisher='fixture'; version='0.0.1'; main='./probe.js'
+    name='ppt-probe'; publisher='fixture'; version='0.0.1'; main='./busy.js'
     engines=@{vscode='^1.94.0'}; activationEvents=@('onStartupFinished')
 } | ConvertTo-Json | Set-Content "$probe/package.json"
 foreach ($module in 'PowerShellProTools','PowerShellProTools.VSCode') {
@@ -49,9 +49,8 @@ foreach ($module in 'PowerShellProTools','PowerShellProTools.VSCode') {
     '@{}' | Set-Content "$probe/Modules/$module/$module.psd1"
 }
 @'
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'debug.id'), [string]$PID)
-Start-Sleep -Seconds 7
-'@ | Set-Content "$project/debug.ps1"
+[IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'busy.id'), [string]$PID); Start-Sleep -Seconds 8; [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'idle.id'), [string]$PID)
+'@ | Set-Content "$project/busy.ps1"
 $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
                '--disable-updates','--disable-telemetry',"--user-data-dir=$user","--extensions-dir=$extensions",$project)
 $process = Start-Process "$root/editor/Code.exe" -ArgumentList $arguments -PassThru -WindowStyle Hidden

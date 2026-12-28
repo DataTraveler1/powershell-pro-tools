@@ -411,17 +411,19 @@ export default class VSCodeService {
             case "vscode.window.terminals":
                 callback(JSON.stringify(vscode.window.terminals));
                 break;
-            case "vscode.Terminal.sendText":
-                var terminal = vscode.window.terminals.find(x => x.name.toLocaleLowerCase() === msg.args.name.toLocaleLowerCase());
-                if (!terminal) {
-                    vscode.window.showErrorMessage(`Failed to find terminal ${msg.args.name}`);
-                    callback('{}');
-                    return;
+            case "vscode.Terminal.sendText": {
+                const matches = vscode.window.terminals.filter(terminal =>
+                    !terminal.exitStatus && terminal.name.toLocaleLowerCase() === msg.args.name.toLocaleLowerCase());
+                if (matches.length === 1) {
+                    matches[0].sendText(msg.args.text, msg.args.addNewLine);
+                } else {
+                    vscode.window.showErrorMessage(matches.length
+                        ? `More than one terminal is named ${msg.args.name}. Rename one before sending text.`
+                        : `Failed to find terminal ${msg.args.name}`);
                 }
-
-                terminal.sendText(msg.args.text, msg.args.addNewLine);
                 callback('{}');
                 break;
+            }
             default:
                 callback(JSON.stringify({
                     success: false,

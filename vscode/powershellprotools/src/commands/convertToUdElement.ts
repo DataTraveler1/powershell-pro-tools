@@ -1,7 +1,7 @@
 'use strict';
 import * as vscode from 'vscode';
 import * as utils from './../util';
-const parse5 = require('parse5')
+const parse5 = require('parse5');
 
 export function convertToUdElement() {
     return vscode.commands.registerCommand('powershell.convertToUdElement', async () => {
@@ -11,9 +11,9 @@ export function convertToUdElement() {
 
         const html = editor.document.getText(editor.selection)
         // Use the same tree adapter as Cheerio so createElement can traverse the DOM unchanged.
-        const document = parse5.parse(html, { treeAdapter: parse5.treeAdapters.htmlparser2 })
-        const htmlElement = document.children.find(node => node.tagName === 'html')
-        const body = htmlElement?.children.find(node => node.tagName === 'body')
+        const document = parse5.parse(html, { treeAdapter: parse5.treeAdapters.htmlparser2 });
+        const htmlElement = document.children.find(node => node.tagName === 'html');
+        const body = htmlElement?.children.find(node => node.tagName === 'body');
         if (!body) return;
 
         const rootNode = body.firstChild;

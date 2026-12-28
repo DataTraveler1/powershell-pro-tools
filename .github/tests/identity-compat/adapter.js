@@ -13,16 +13,28 @@ function wrap(terminal) {
 }
 exports.window = {
     get terminals() { return vscode.window.terminals.map(wrap); },
+    onDidOpenTerminal:vscode.window.onDidOpenTerminal,
+    onDidCloseTerminal:vscode.window.onDidCloseTerminal,
     async showQuickPick(items) {
         events.picks.push(items.length);
         return items.length === 1 ? items[0] : undefined;
     }
 };
 exports.debug = vscode.debug;
-exports.workspace = vscode.workspace;
-exports.Container = { Log(){} };
+exports.extensions = vscode.extensions;
+exports.workspace = {
+    getConfiguration(section) {
+        if (section==='poshProTools') return {get(key,fallback) {
+            if (key==='statusBar.statusVisibility'||key==='clearScreenAfterLoad') return false;
+            return fallback;
+        }};
+        return vscode.workspace.getConfiguration(section);
+    }
+};
+exports.Container = { Log(){}, FinishInitialize(){} };
 exports.SessionTransport = class {
     constructor(name) { this.name = name; this.reverse = {async init(){}}; }
-    async start() { throw Error('recorded'); }
+    async start() {}
+    async confirm() {}
     dispose() {}
 };

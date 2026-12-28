@@ -1,0 +1,43 @@
+name: Check PowerShell terminal identity
+on:
+  push:
+    branches: [test/tools07-identity]
+permissions:
+  contents: read
+jobs:
+  identity:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PRODUCT: ea6d33cfad05665d400ae719bb5147ce8db25110
+      SIGNING_CODE: 'false'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify isolated product revision
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/workflows/test-tools07-identity.yml' ':!.github/tests/identity/'
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:PRODUCT
+      - name: Compile exact extension with locked dependencies
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/product/vscode/powershellprotools"
+          if ((git rev-parse HEAD) -ne $env:PRODUCT) { throw 'Unexpected product' }
+          npm ci --no-audit --no-fund
+          npm run compile
+          git diff --exit-code -- package-lock.json
+      - name: Verify identity before first use using disposable file metadata
+        run: |
+          Set-Location "$env:RUNNER_TEMP/product/vscode/powershellprotools"
+          node "$env:GITHUB_WORKSPACE/.github/tests/identity/check.cjs"

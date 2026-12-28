@@ -959,17 +959,7 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
             var ast = Parser.ParseInput(refactorRequest.EditorState.Content, out Token[] tokens, out ParseError[] errors);
             var renameSymbol = new RenameSymbol();
 
-            var workspace = _workspaceAnalysisService.GetWorkspace(workspaceRoot);
-            if (workspace == null && Directory.Exists(workspaceRoot))
-            {
-                workspace = _workspaceAnalysisService.AddWorkspace(workspaceRoot);
-            }
-
-            if (workspace == null)
-            {
-                return new TextEdit[0];
-            }
-
+            var workspace = _workspaceAnalysisService.GetWorkspace(workspaceRoot) ?? new Workspace(workspaceRoot);
             try
             {
                 var array = renameSymbol.Refactor(newName, refactorRequest.EditorState, ast, workspace).ToArray();

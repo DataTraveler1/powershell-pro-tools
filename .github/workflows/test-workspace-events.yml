@@ -52,3 +52,35 @@ jobs:
           name: workspace-events
           if-no-files-found: error
           retention-days: 14
+  editor:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 16
+    env:
+      PRODUCT: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+      BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+      CLIENT: 44ac70759adef04d068885d008f524f7cad9e352
+      SERVER: 2360975833a2607f646e80ccf8b3389fe1d7c54c
+      HARNESS: 6f3fba7bceee4b7e58fbd0ea0f332f728fbc1294
+      EDITOR: '1.151.1'
+      PSEXT: '2025.4.0'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare guarded, legacy-host and paired client/host builds in VS Code
+        run: ./.github/tests/workspace-events/Editor.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          path: ${{ runner.temp }}/reports/*.json*
+          name: workspace-in-editor
+          if-no-files-found: error
+          retention-days: 14

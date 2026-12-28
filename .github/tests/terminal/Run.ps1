@@ -21,8 +21,8 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
         'terminal.integrated.confirmOnExit'='never'; 'terminal.integrated.confirmOnKill'='never'
         'terminal.integrated.enablePersistentSessions'=$Enabled -xor $Override.IsPresent
         'terminal.integrated.persistentSessionReviveProcess'='onExitAndWindowClose'
-        'poshProTools.statusBar.performanceVisibility'=$false
     }
+    if ($env:TRACK -eq 'control') { $settings['poshProTools.statusBar.performanceVisibility']=$false }
     $settings | ConvertTo-Json | Set-Content "$user/User/settings.json"
     $workspace = @{}
     'function Get-PairMarker {}' | Set-Content "$project/seed.ps1"
@@ -130,9 +130,8 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-if ($env:TRACK -eq 'minimum') {
-    Test-TerminalCase exact $true -Restart
-    Test-TerminalCase observed $true -Restart
+if ($env:TRACK -in 'polling','control') {
+    Test-TerminalCase observed $true -Scenario '-long'
 } elseif ($env:TRACK -eq 'startup') {
     Test-TerminalCase observed $true
 } elseif ($env:TRACK -eq 'smoke') {

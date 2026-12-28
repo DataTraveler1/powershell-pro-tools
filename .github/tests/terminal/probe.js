@@ -352,6 +352,64 @@ async function checkCompanion(ppt,pid,prior) {
     report('peer-ok');
     signal('ok');
 }
+async function longRequest(ppt,pid) {
+    const service=session(ppt);
+    const transport=service.transport;
+    const generation=service.sessionId;
+    const terminal=service.session.terminal;
+    const settings=vscode.workspace.getConfiguration('poshProTools');
+    const polling=settings.get('statusBar.performanceVisibility');
+    const interval=settings.get('statusBar.performanceRefreshInterval');
+    const script='Start-Sleep -Seconds 55; "completed"';
+    const request=transport.request.bind(transport);
+    const start=Date.now();
+    let polls=0, confirms=0, started=0;
+    let completed=false, outcome='pending';
+    function trace(event,details={}) {
+        report(event,{elapsed:Date.now()-start,status:service.status,generation:service.sessionId,
+            original:service.transport===transport,closed:transport.closed,...details});
+    }
+    function failure(error) {
+        if (error?.code) return error.code;
+        if (/timed out/i.test(error?.message)) return 'timeout';
+        if (/closed/i.test(error?.message)) return 'closed';
+        if (/session changed/i.test(error?.message)) return 'replaced';
+        return 'other';
+    }
+    trace('test',{polling,interval});
+    // Only the harmless worker request gets the long-running operation's deadline.
+    // The actual service timer, performance query, challenge and retirement run unchanged.
+    transport.request=async function(method,args,timeout=30000) {
+        const id=++started;
+        const when=Date.now();
+        if (method==='ExecutePowerShell' && args[0]===script) timeout=600000;
+        if (method==='GetPerformance') polls++;
+        if (method==='ConfirmSession') confirms++;
+        trace('begin',{id,method,timeout});
+        try {
+            const reply=await request(method,args,timeout);
+            trace('reply',{id,method,elapsedRequest:Date.now()-when,error:!!reply.Error});
+            return reply;
+        } catch(error) {
+            trace('rejected',{id,method,elapsedRequest:Date.now()-when,reason:failure(error)});
+            throw error;
+        }
+    };
+    const dispose=transport.dispose.bind(transport);
+    transport.dispose=function() { trace('retiring'); return dispose(); };
+    try {
+        const result=await bound(service.invokeMethod('ExecutePowerShell',[script],false),'long command',70000);
+        completed=!result.Error && result.Data==='completed';
+        outcome=completed?'completed':'error';
+    } catch(error) { outcome=failure(error); }
+    trace('command',{completed,outcome});
+    await pause(Math.max(1500,58000-(Date.now()-start)));
+    const same=vscode.window.terminals.includes(terminal)&&await terminal.processId===pid;
+    const reverseState=await reverse(pid);
+    trace('summary',{same,polling,polls,confirms,retired:generation!==service.sessionId,completed,outcome,reverseState});
+    check(same,'original PowerShell terminal stayed open');
+    check(polling ? polls>0 : polls===0 && confirms===0 && completed && reverseState==='ok','control and polling settings');
+}
 async function run(context) {
     if (config.candidate) registerProof(context);
     const ms = vscode.extensions.getExtension('ms-vscode.powershell');
@@ -426,6 +484,7 @@ async function run(context) {
         check(await checkDebugger(api,ms,id,pid,true,ppt),'temporary debugger');
         await checkReverse(pid);
     }
+    if (config.scenario === '-long') await longRequest(ppt,pid);
     if (config.scenario === '-logger') {
         const current=session(ppt);
         prior.transport.logger.destroy();

@@ -1,9 +1,11 @@
 ﻿using Newtonsoft.Json;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Management.Automation;
 using System.Text;
+using System.Threading;
 
 namespace PowerShellToolsPro.Cmdlets.VSCode
 {
@@ -22,30 +24,32 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
 
         internal static string SendCommand(string command, object argument, bool wait, int responseTimeout)
         {
-            using (var namedPipeClient = new NamedPipeClientStream(".", $"PPTPipeCode{processId}", PipeDirection.InOut))
+            // Keep an explicit long UI response timeout (e.g. Out-GridView) without
+            // waiting indefinitely for a listener that no longer exists.
+            var connectTimeout = responseTimeout > 0 ? Math.Min(responseTimeout, 5000) : 5000;
+            using (var namedPipeClient = new NamedPipeClientStream(".", $"PPTPipeCode{processId}",
+                PipeDirection.InOut, PipeOptions.Asynchronous))
+            using (var deadline = new CancellationTokenSource(connectTimeout))
             {
-                namedPipeClient.Connect();
-                var streamWriter = new StreamWriter(namedPipeClient);
-                var streamReader = new StreamReader(namedPipeClient);
+                namedPipeClient.Connect(connectTimeout);
+                var data = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { type = command, args = argument }) + "!PS");
+                namedPipeClient.WriteAsync(data, 0, data.Length, deadline.Token).GetAwaiter().GetResult();
+                if (!wait) return null;
 
-                streamWriter.Write(JsonConvert.SerializeObject(new { type = command, args = argument }) + "!PS");
-                streamWriter.Flush();
-
-                if (wait)
+                if (command != "SessionProbe") deadline.CancelAfter(responseTimeout);
+                using (var response = new MemoryStream())
                 {
-                    var task = streamReader.ReadToEndAsync();
-                    task.Wait(responseTimeout);
-
-                    if (task.IsCompleted)
+                    var buffer = new byte[4096];
+                    int read;
+                    while ((read = namedPipeClient.ReadAsync(buffer, 0, buffer.Length, deadline.Token).GetAwaiter().GetResult()) > 0)
                     {
-                        return task.Result;
+                        response.Write(buffer, 0, read);
+                        if (command == "SessionProbe" && response.Length > 32)
+                            throw new InvalidDataException("Invalid session probe response.");
                     }
-
-                    throw new System.Exception($"Did not receive response in {responseTimeout}ms");
+                    return Encoding.UTF8.GetString(response.ToArray());
                 }
             }
-
-            return null;
         }
 
         protected string SendCommand(string command, object argument)

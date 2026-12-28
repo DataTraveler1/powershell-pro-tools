@@ -1,0 +1,211 @@
+using Newtonsoft.Json;
+using PowerShellProTools;
+using PowerShellProTools.Common;
+using PowerShellProTools.Host;
+using PowerShellToolsPro.Cmdlets.VSCode;
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace PowerShellToolsPro
+{
+    public partial class PoshToolsServer
+    {
+        private static PoshToolsServer _sessionOwner;
+        private CancellationTokenSource _sessionLifetime;
+        private IntelliSenseManager.Scheduler _sessionScheduler;
+        private Runspace _editorRunspace;
+        private bool _sessionReady;
+        private bool _retire;
+
+        internal static void StartSession(string pipeName, Runspace editorRunspace)
+        {
+            if (string.IsNullOrWhiteSpace(pipeName)) throw new ArgumentException("Missing session pipe name.");
+            var instance = new PoshToolsServer
+            {
+                _editorRunspace = editorRunspace,
+                _sessionLifetime = new CancellationTokenSource(45000)
+            };
+
+            // Only opt-in servers participate in replacement. Never dispose the editor's runspace.
+            var previous = Interlocked.Exchange(ref _sessionOwner, instance);
+            previous?.StopSession();
+            _ = Task.Run(() => instance.ServeSession(pipeName));
+        }
+
+        private void StopSession()
+        {
+            try { _sessionLifetime.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void ServeSession(string pipeName)
+        {
+            var lifetime = _sessionLifetime.Token;
+            try
+            {
+                lifetime.ThrowIfCancellationRequested();
+                using (var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+                using (var logger = new PipeLogger(pipeName, lifetime))
+                {
+                    _serverLogger = logger;
+                    _ = logger.WatchDisconnect(lifetime, StopSession);
+                    using (lifetime.Register(pipe.Dispose))
+                    using (lifetime.Register(logger.Dispose))
+                    {
+                        while (!_retire && !lifetime.IsCancellationRequested)
+                        {
+                            pipe.WaitForConnectionAsync(lifetime).GetAwaiter().GetResult();
+                            try { ServeRequest(pipe, lifetime); }
+                            catch (IOException) { } // The client closed a request early.
+                            catch (OperationCanceledException) when (!lifetime.IsCancellationRequested) { }
+                            finally
+                            {
+                                if (!lifetime.IsCancellationRequested) pipe.Disconnect();
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!lifetime.IsCancellationRequested) WriteLog("Session stopped: " + ex.Message);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _sessionOwner, null, this);
+                StopSession();
+                _runspace?.Dispose();
+                _connected.Dispose();
+                _sessionLifetime.Dispose();
+            }
+        }
+
+        private void ServeRequest(NamedPipeServerStream pipe, CancellationToken lifetime)
+        {
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime))
+            using (var input = new MemoryStream())
+            {
+                timeout.CancelAfter(15000);
+                var buffer = new byte[8192];
+                while (true)
+                {
+                    var read = pipe.ReadAsync(buffer, 0, buffer.Length, timeout.Token).GetAwaiter().GetResult();
+                    if (read == 0) return;
+                    var end = Array.IndexOf(buffer, (byte)'\n', 0, read);
+                    input.Write(buffer, 0, end < 0 ? read : end);
+                    if (end >= 0) break;
+                }
+
+                timeout.CancelAfter(Timeout.Infinite);
+                var request = Encoding.ASCII.GetString(input.ToArray()).TrimEnd('\r');
+                if (request == "exit") { _retire = true; return; }
+                var response = Dispatch(request);
+                var json = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(response));
+                var data = Encoding.ASCII.GetBytes(Convert.ToBase64String(json) + "\n");
+
+                timeout.CancelAfter(15000);
+                pipe.WriteAsync(data, 0, data.Length, timeout.Token).GetAwaiter().GetResult();
+                // Allow the peer to consume the final frame before Disconnect discards buffered bytes.
+                timeout.CancelAfter(1500);
+                pipe.ReadAsync(buffer, 0, 1, timeout.Token).GetAwaiter().GetResult();
+            }
+        }
+
+        private int RequireEditorRunspace()
+        {
+            const string query = @"
+Get-Runspace | Where-Object {
+    $_.RunspaceStateInfo.State -eq 'Opened' -and
+    $_.GetType().GetProperty('Host', [System.Reflection.BindingFlags]'Instance, NonPublic').GetValue($_).Name -eq 'Visual Studio Code Host'
+}";
+            using (var ps = PowerShell.Create())
+            {
+                ps.Runspace = _runspace;
+                var matches = ps.AddScript(query).Invoke();
+                if (ps.HadErrors || matches.Count != 1 ||
+                    !ReferenceEquals(matches[0].BaseObject, _editorRunspace))
+                    throw new InvalidOperationException("Expected exactly one matching Visual Studio Code runspace.");
+
+                return (int)matches[0].Properties["Id"].Value;
+            }
+        }
+
+        private bool ConnectSession()
+        {
+            if (_runspace != null) return false;
+            _runspace = RunspaceFactory.CreateRunspace();
+            _runspace.Open();
+            RequireEditorRunspace();
+
+            var manifest = Path.Combine(Path.GetDirectoryName(typeof(PoshToolsServer).Assembly.Location),
+                "PowerShellProTools.VSCode.psd1");
+            using (var ps = PowerShell.Create())
+            {
+                ps.Runspace = _runspace;
+                ps.AddCommand("Import-Module").AddParameter("Name", manifest).AddParameter("ErrorAction", "Stop").Invoke();
+                if (ps.HadErrors) throw new InvalidOperationException("Failed to import the VS Code host module.");
+            }
+
+            _sessionScheduler = new IntelliSenseManager.Scheduler(_editorRunspace, _sessionLifetime.Token);
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
+            {
+                timeout.CancelAfter(8000);
+                var actual = _sessionScheduler.Invoke("[Runspace]::DefaultRunspace.InstanceId.ToString()", timeout.Token);
+                if (actual.Count != 1 || actual[0].ToString() != _editorRunspace.InstanceId.ToString())
+                    throw new InvalidOperationException("The editor scheduler did not reach the starting runspace.");
+            }
+
+            _v3 = true;
+            _rapidSenseService = new RapidSenseService(this);
+            _hoverService = new HoverService(this);
+            _connected.Set();
+            return true;
+        }
+
+        public object ConfirmSession(int expectedPid, string challenge)
+        {
+            if (_sessionLifetime == null || !_connected.WaitOne(0))
+                throw new InvalidOperationException("Connect the session before confirming it.");
+
+            _sessionReady = false;
+            _sessionLifetime.CancelAfter(45000);
+            var pid = Process.GetCurrentProcess().Id;
+            if (expectedPid != pid || !Guid.TryParseExact(challenge, "N", out var parsed) ||
+                parsed.ToString("N") != challenge)
+                throw new ArgumentException("Unexpected session process or challenge.");
+
+            var identity = new
+            {
+                Protocol = 1,
+                ProcessId = pid,
+                RunspaceId = RequireEditorRunspace(),
+                RunspaceInstanceId = _editorRunspace.InstanceId,
+                Challenge = challenge
+            };
+
+            if (VSCodeCmdlet.SendCommand("SessionProbe", identity, true, 3000) != challenge)
+                throw new InvalidDataException("The editor did not confirm the session challenge.");
+
+            _sessionLifetime.Token.ThrowIfCancellationRequested();
+            _sessionLifetime.CancelAfter(Timeout.Infinite);
+            _sessionReady = true;
+            return identity;
+        }
+
+        public bool RetireSession()
+        {
+            if (_sessionLifetime == null) return false;
+            _retire = true;
+            return true;
+        }
+    }
+}

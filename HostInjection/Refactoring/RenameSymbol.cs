@@ -24,14 +24,25 @@ namespace PowerShellProTools.Common.Refactoring
 
                 // Only the supplied document has current offsets. An explicit script block
                 // parameter can also shadow a variable in the containing function.
-                var owner = VariableOwner(variable);
+                var owner = VariableOwner(variable, path);
+                var changingName = !path.Equals(name, StringComparison.OrdinalIgnoreCase);
+                var needsBraces = name.IndexOf('-', prefix.Length) >= 0;
                 foreach (var reference in (owner ?? ast).FindAll(node => node is VariableExpressionAst, true).Cast<VariableExpressionAst>())
                 {
-                    if (!reference.VariablePath.UserPath.Equals(path, StringComparison.OrdinalIgnoreCase) ||
-                        VariableOwner(reference) != owner) continue;
+                    var current = reference.VariablePath.UserPath;
+                    // Decline the entire edit if the new name is already bound here, or
+                    // a nested parameter would capture a reference to the original name.
+                    if (changingName && current.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                        VariableOwner(reference, name, owner) == owner) return Array.Empty<TextEdit>();
 
-                    var replacement = reference.Splatted ? "@" + name :
-                        reference.Extent.Text.StartsWith("${", StringComparison.Ordinal) ? "${" + name + "}" : "$" + name;
+                    if (!current.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+                        VariableOwner(reference, path) != owner) continue;
+                    if (changingName && VariableOwner(reference, name, owner) != owner) return Array.Empty<TextEdit>();
+
+                    // A braced variable is valid in expressions, but @{...} is a hashtable.
+                    if (needsBraces && reference.Splatted) return Array.Empty<TextEdit>();
+                    var braced = needsBraces || reference.Extent.Text.StartsWith("${", StringComparison.Ordinal);
+                    var replacement = reference.Splatted ? "@" + name : braced ? "${" + name + "}" : "$" + name;
                     results.Add(Replace(state.FileName, reference.Extent, replacement));
                 }
                 return results;
@@ -55,6 +66,9 @@ namespace PowerShellProTools.Common.Refactoring
             if (matches.Length != 1 || !names.TryGetValue(matches[0].Extent.StartOffset, out var nameToken) ||
                 !nameToken.Text.Equals(functionName, StringComparison.OrdinalIgnoreCase)) return results;
 
+            if (functions.Any(f => f != matches[0] && f.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+                return results;
+
             results.Add(Replace(state.FileName, nameToken.Extent, newName));
             foreach (var command in commands)
             {
@@ -70,24 +84,27 @@ namespace PowerShellProTools.Common.Refactoring
         private static string VariableName(string input, string prefix)
         {
             if (string.IsNullOrEmpty(input)) return null;
-            if (input.StartsWith("${", StringComparison.Ordinal) && input.EndsWith("}", StringComparison.Ordinal))
+            var braced = input.StartsWith("${", StringComparison.Ordinal) && input.EndsWith("}", StringComparison.Ordinal);
+            if (braced)
                 input = input.Substring(2, input.Length - 3);
             else if (input[0] == '$' || input[0] == '@')
                 input = input.Substring(1);
 
             if (input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) input = input.Substring(prefix.Length);
             // Renaming a simple variable must not change scope or introduce more expressions.
-            return Regex.IsMatch(input, @"\A[\p{L}\p{Nd}_]+\z") ? prefix + input : null;
+            var pattern = braced ? @"\A[\p{L}\p{Nd}_]+(?:-[\p{L}\p{Nd}_]+)*\z" : @"\A[\p{L}\p{Nd}_]+\z";
+            return Regex.IsMatch(input, pattern) ? prefix + input : null;
         }
 
-        private static Ast VariableOwner(VariableExpressionAst variable)
+        private static Ast VariableOwner(VariableExpressionAst variable, string path, Ast boundary = null)
         {
             for (var parent = variable.Parent; parent != null; parent = parent.Parent)
             {
-                if (parent is FunctionDefinitionAst) return parent;
+                // During a prospective rename the original parameter still has its old spelling.
+                if (parent == boundary || parent is FunctionDefinitionAst) return parent;
                 if (parent is ScriptBlockAst block && block.Parent is ScriptBlockExpressionAst &&
                     block.ParamBlock?.Parameters.Any(p => p.Name.VariablePath.UserPath.Equals(
-                        variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)) == true) return block;
+                        path, StringComparison.OrdinalIgnoreCase)) == true) return block;
             }
             return null;
         }

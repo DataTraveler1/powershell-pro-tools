@@ -151,8 +151,13 @@ Get-Runspace | Where-Object {
             using (var ps = PowerShell.Create())
             {
                 ps.Runspace = _runspace;
-                ps.AddCommand("Import-Module").AddParameter("Name", manifest).AddParameter("ErrorAction", "Stop").Invoke();
-                if (ps.HadErrors) throw new InvalidOperationException("Failed to import the VS Code host module.");
+                var imported = ps.AddCommand("Import-Module").AddParameter("Name", manifest)
+                    .AddParameter("PassThru").AddParameter("ErrorAction", "Stop").Invoke();
+                // The module probes optional variables with -ErrorAction SilentlyContinue.
+                // HadErrors includes those probes even when import completed normally.
+                if (imported.Count == 0 || ps.Streams.Error.Count != 0)
+                    throw new InvalidOperationException("Failed to import the VS Code host module. " +
+                        string.Join("; ", ps.Streams.Error.Select(error => error.ToString())));
             }
 
             _sessionScheduler = new IntelliSenseManager.Scheduler(_editorRunspace, _sessionLifetime.Token);

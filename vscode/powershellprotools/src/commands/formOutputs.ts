@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { Container } from '../container';
 
-function fingerprint(file: string) {
+function fingerprint(file: string, expectedLinks: number = 1) {
     let stat: fs.Stats;
     try {
         stat = fs.lstatSync(file);
@@ -14,8 +14,8 @@ function fingerprint(file: string) {
         }
         throw error;
     }
-    if (!stat.isFile() || stat.nlink !== 1) {
-        throw new Error(`Expected an unlinked regular file at ${file}.`);
+    if (!stat.isFile() || stat.nlink !== expectedLinks) {
+        throw new Error(`Cannot safely replace a directory or linked file: ${file}.`);
     }
     const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
     return [stat.dev, stat.ino, stat.mtimeMs, hash].join('/');
@@ -39,7 +39,7 @@ function verifyUnchanged(files: string[], before: string[]) {
     checkEditors(files);
 }
 
-export async function generateFormOutputs(packageForm: boolean): Promise<string | undefined> {
+export async function generateFormOutputs(packageForm: boolean): Promise<{ file: string; verify: () => void } | undefined> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !/\.ps1$/i.test(editor.document.fileName)) {
         throw new Error('You must open a .ps1 file to generate a Windows Form.');
@@ -52,7 +52,7 @@ export async function generateFormOutputs(packageForm: boolean): Promise<string 
     }
     const files = [source, ...outputs];
     checkEditors(files);
-    const original = files.map(fingerprint);
+    const original = files.map(file => fingerprint(file));
     if (!original[0]) {
         throw new Error('Save the source script before generating a form.');
     }
@@ -79,11 +79,13 @@ export async function generateFormOutputs(packageForm: boolean): Promise<string 
         } else {
             await Container.PowerShellService.GenerateWinForm(source, staged[0]);
         }
-        for (const file of staged) {
-            if (!fingerprint(file) || !fs.statSync(file).size) {
+        const generated = staged.map(file => {
+            const stamp = fingerprint(file);
+            if (!stamp || !fs.statSync(file).size) {
                 throw new Error(`Missing generated file: ${path.basename(file)}.`);
             }
-        }
+            return stamp;
+        });
         if (fs.readFileSync(staged[0], 'utf8').includes(stage)) {
             throw new Error('The form generator did not produce portable scripts. Reload the extension.');
         }
@@ -94,21 +96,28 @@ export async function generateFormOutputs(packageForm: boolean): Promise<string 
         try {
             outputs.forEach((file, index) => {
                 if (original[index + 1]) {
-                    fs.renameSync(file, backups[index]);
-                    moved.push(index);
-                    if (fingerprint(backups[index]) !== original[index + 1]) {
+                    // Establish a recovery link before removing the original name.
+                    // A volume without link support fails with all originals in place.
+                    fs.linkSync(file, backups[index]);
+                    if (fingerprint(file, 2) !== original[index + 1]) {
                         throw new Error(`File changed before replacement: ${file}.`);
                     }
+                    fs.unlinkSync(file);
+                    moved.push(index);
                 }
                 // Creating a link fails if a concurrent writer took this name.
                 fs.linkSync(staged[index], file);
                 installed.push(index);
             });
+            outputs.forEach((file, index) => {
+                if (fingerprint(file, 2) !== generated[index]) {
+                    throw new Error(`Output changed during replacement: ${file}.`);
+                }
+            });
         } catch (error) {
             for (const index of installed.reverse()) {
                 try {
-                    const output = fs.lstatSync(outputs[index]);
-                    if (output.ino !== fs.lstatSync(staged[index]).ino) {
+                    if (fingerprint(outputs[index], 2) !== generated[index]) {
                         throw new Error('Output changed.');
                     }
                     fs.unlinkSync(outputs[index]);
@@ -128,6 +137,10 @@ export async function generateFormOutputs(packageForm: boolean): Promise<string 
             }
             throw error;
         }
+        return {
+            file: packageForm ? outputs[2] : outputs[0],
+            verify: () => verifyUnchanged(outputs, generated)
+        };
     } finally {
         if (!recover) {
             for (const file of [...staged, ...backups]) {
@@ -146,5 +159,4 @@ export async function generateFormOutputs(packageForm: boolean): Promise<string 
             }
         }
     }
-    return packageForm ? outputs[2] : outputs[0];
 }

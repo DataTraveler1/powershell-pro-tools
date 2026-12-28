@@ -9,9 +9,9 @@ export function generateWinForm() {
             return;
         }
         try {
-            const formPath = await generateFormOutputs(false);
-            if (formPath) {
-                const document = await vscode.workspace.openTextDocument(formPath);
+            const generated = await generateFormOutputs(false);
+            if (generated) {
+                const document = await vscode.workspace.openTextDocument(generated.file);
                 await vscode.window.showTextDocument(document);
             }
         } catch (error) {

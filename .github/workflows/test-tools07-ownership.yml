@@ -1,0 +1,35 @@
+name: Verify packager file ownership
+on:
+  push:
+    branches: [test/tools07-ownership]
+permissions:
+  contents: read
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  SOURCE: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+jobs:
+  stage:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify product, clean locked restore and build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:SOURCE HEAD -- . ':!.github/tests/ownership/' ':!.github/workflows/test-tools07-ownership.yml'
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:SOURCE
+          Set-Location "$env:RUNNER_TEMP/product/PowerShellToolsPro.Packager"
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Unexpected product head' }
+          dotnet restore --locked-mode
+          git diff --exit-code -- packages.lock.json
+          dotnet build -c Release --no-restore -p:SignAssembly=false
+      - name: Exercise isolated staging contracts
+        run: ./.github/tests/ownership/Check.ps1

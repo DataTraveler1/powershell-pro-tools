@@ -1,0 +1,152 @@
+// Test extension for disposable Windows runner profiles. No terminal content is collected.
+const vscode = require('vscode');
+const fs = require('node:fs');
+const path = require('node:path');
+const net = require('node:net');
+const { setTimeout: pause } = require('node:timers/promises');
+const config = require('./case.json');
+const marker = path.join(__dirname, 'phase');
+const phase = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : 'cold';
+const start = Date.now();
+function report(event, data = {}) {
+    fs.appendFileSync(config.report, JSON.stringify({phase, ms: Date.now() - start, event, ...data}) + '\n');
+}
+function kind(t) {
+    if (t.name === 'PowerShell Extension') return 'main';
+    if (t.name === 'PPT-control') return 'control';
+    if (t.name === 'PowerShell Extension (control)') return 'prefix';
+    return t.name.startsWith('PowerShell Extension') ? 'other-prefix' : 'other';
+}
+async function bound(task, name, limit = 35000) {
+    let timer;
+    try {
+        return await Promise.race([task, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Deadline: ' + name)), limit);
+        })]);
+    } finally { clearTimeout(timer); }
+}
+async function snapshot() {
+    return Promise.all(vscode.window.terminals.map(async t => ({
+        kind: kind(t), pid: await bound(t.processId, 'PID', 3000).catch(() => null),
+        transient: t.creationOptions.isTransient ?? null, hidden: t.creationOptions.hideFromUser ?? null
+    })));
+}
+async function mainPid(event) {
+    const terminals = await snapshot();
+    report(event, { terminals });
+    const matches = terminals.filter(t => t.kind === 'main');
+    if (matches.length !== 1 || !matches[0].pid) throw new Error('Ambiguous Microsoft terminal');
+    return matches[0].pid;
+}
+// Same reverse request as the single-terminal Node fixture, sent to the live editor.
+function reverse(pid) {
+    return new Promise(resolve => {
+        const socket = net.connect('\\\\.\\pipe\\PPTPipeCode' + pid);
+        let text = '';
+        const timer = setTimeout(() => finish('deadline'), 4000);
+        function finish(result) {
+            clearTimeout(timer);
+            socket.destroy();
+            resolve(result);
+        }
+        socket.on('error', e => finish(e.code));
+        socket.on('connect', () => socket.write(JSON.stringify({
+            protocol: 'vscode-api', id: 'version', operation: 'get', member: 'version'
+        }) + '!PS'));
+        socket.setEncoding('utf8');
+        socket.on('data', chunk => { text += chunk; });
+        socket.on('end', () => {
+            try {
+                const reply = JSON.parse(text);
+                finish(reply.id === 'version' && reply.success && reply.result.value === vscode.version ? 'ok' : 'invalid');
+            } catch { finish('invalid'); }
+        });
+    });
+}
+async function inspect(service, pid, event, recover = false) {
+    const response = await bound(service.invokeMethod('ExecutePowerShell', ['$PID'], recover), event, 30000);
+    const reverseStatus = await reverse(pid);
+    const same = Number(response.Data) === pid;
+    let roundTrip = false;
+    if (same && reverseStatus === 'ok') {
+        const reply = await bound(service.invokeMethod('ExecutePowerShell', ['$global:vscode.version'], false), 'round trip', 8000);
+        roundTrip = reply.Data === vscode.version;
+    }
+    report(event, {
+        pid, same, reverseStatus, roundTrip, connected: service.status === 2,
+        connectResult: service.observedConnect?.Data, error: !!service.observedConnect?.Error,
+        workspaceAdds: service.observedAdds || 0
+    });
+}
+async function run(context) {
+    const ms = vscode.extensions.getExtension('ms-vscode.powershell');
+    const ppt = vscode.extensions.getExtension('ironmansoftware.powershellprotools');
+    const settings = vscode.workspace.getConfiguration('terminal.integrated').inspect('enablePersistentSessions');
+    const enabled = vscode.workspace.getConfiguration('terminal.integrated').get('enablePersistentSessions');
+    report('start', {editor: vscode.version, extension: ms?.packageJSON.version, enabled, global: settings?.globalValue,
+        workspace: settings?.workspaceValue, product: !!ppt, process: process.pid, roots: vscode.workspace.workspaceFolders?.length});
+    if (!ms || ms.packageJSON.version !== config.version || enabled !== config.enabled || !!ppt !== (config.mode !== 'microsoft')) {
+        throw new Error('Profile mismatch');
+    }
+    context.subscriptions.push(vscode.window.onDidOpenTerminal(t => report('open', {kind: kind(t)})));
+    context.subscriptions.push(vscode.window.onDidCloseTerminal(t => report('close', {kind: kind(t)})));
+    if (phase === 'cold') {
+        const control = vscode.window.createTerminal({name:'PPT-control', shellPath:process.env.ComSpec, shellArgs:['/d','/q']});
+        report('control', {pid: await bound(control.processId, 'control', 10000)});
+    }
+    const api = await bound(ms.activate(), 'Microsoft activation', 45000);
+    const id = api.registerExternalExtension(context.extension.id);
+    context.subscriptions.push({ dispose: () => api.unregisterExternalExtension(id) });
+    await bound(api.waitUntilStarted(id), 'Microsoft readiness', 20000);
+    const version = await bound(api.getPowerShellVersionDetails(id), 'Microsoft version');
+    report('ready', { version: version.version, api: Object.keys(api).sort() });
+    const pid = await mainPid('before');
+    let service;
+    if (ppt) {
+        const activation = ppt.activate();
+        if (enabled && config.mode !== 'diagnostic') {
+            let resolved = false;
+            activation.then(() => { resolved = true; }, () => {});
+            await pause(2000);
+            report('prompt', { pending: !resolved, reverse: await reverse(pid) });
+            // Dismiss the notification in the test instance. Never choose Disable.
+            await vscode.commands.executeCommand('notifications.clearAll');
+        }
+        service = await bound(activation, 'product activation', 50000);
+        await pause(900);
+        report('activated', { reverse: await reverse(pid), diagnostic: !!service });
+        if (config.mode === 'diagnostic') await inspect(service, pid, 'cold-check');
+    }
+    if (phase === 'cold' && config.restart) {
+        if (!ppt) {
+            const prefix = vscode.window.createTerminal({name:'PowerShell Extension (control)', shellPath:process.env.ComSpec, shellArgs:['/d','/q']});
+            report('prefix', {pid: await bound(prefix.processId, 'prefix')});
+        }
+        await bound(vscode.commands.executeCommand('PowerShell.RestartSession'), 'session restart', 50000);
+        await bound(api.waitUntilStarted(id), 'restarted Microsoft');
+        await pause(1000);
+        const next = await mainPid('session');
+        report('replaced', { changed: next !== pid, previous: await reverse(pid), current: await reverse(next) });
+        if (service) await inspect(service, next, 'reconnect', true);
+    }
+    if (config.cycle && phase !== 'relaunch') {
+        const [next, command] = {
+            cold: ['reload', 'workbench.action.reloadWindow'],
+            reload: ['extension-host', 'workbench.action.restartExtensionHost'],
+            'extension-host': ['relaunch', 'workbench.action.quit']
+        }[phase];
+        fs.writeFileSync(marker, next);
+        report('transition', {next});
+        await vscode.commands.executeCommand(command);
+        return;
+    }
+    report('done', { terminals: await snapshot() });
+    await vscode.commands.executeCommand('workbench.action.quit');
+}
+exports.activate = function(context) {
+    if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== 'DataTraveler1/powershell-pro-tools') return;
+    run(context).catch(error => {
+        report('failure', {message: String(error.message || error).slice(0, 220)});
+        void vscode.commands.executeCommand('workbench.action.quit');
+    });
+};

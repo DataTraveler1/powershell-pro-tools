@@ -125,10 +125,10 @@ async function checkDebugger(api, ms, id, pid, temporary, ppt) {
     const file = path.join(folder.uri.fsPath, 'debug.id');
     if (fs.existsSync(file)) fs.unlinkSync(file);
     const label = temporary ? 'temporary' : 'main';
-    let session;
-    const opened = vscode.debug.onDidStartDebugSession(value => { if (value.type === 'PowerShell') session = value; });
+    let debuggerSession;
+    const opened = vscode.debug.onDidStartDebugSession(value => { if (value.type === 'PowerShell') debuggerSession = value; });
     let finished = false;
-    const closed = vscode.debug.onDidTerminateDebugSession(value => { if (session && value.id === session.id) finished = true; });
+    const closed = vscode.debug.onDidTerminateDebugSession(value => { if (debuggerSession && value.id === debuggerSession.id) finished = true; });
     try {
         const launched = await bound(vscode.debug.startDebugging(folder, {
             name:'PowerShell identity smoke', type:'PowerShell', request:'launch',
@@ -141,7 +141,7 @@ async function checkDebugger(api, ms, id, pid, temporary, ppt) {
         const terms = await snapshot();
         const found = !!observed && terms.some(t=>t.pid === observed);
         const active = vscode.debug.activeDebugSession;
-        const matched = !!session && session.id === active?.id;
+        const matched = !!debuggerSession && debuggerSession.id === active?.id;
         const exposesPid = !!Number(active?.configuration?.processId);
         report('debug-role',{temporary,found,matched,exposesPid,main:observed === pid});
         await observeOptions(api, ms, details, label);
@@ -256,6 +256,10 @@ async function confirm(ppt,pid,stage,generation,prior) {
         if (prior) check(prior.name !== name && prior.transport !== transport && prior.transport.runspace !== runspace,'new connection lifetime');
         const response=await bound(service.invokeMethod('ExecutePowerShell',['$PID'],false),'forward ownership',10000);
         check(!response.Error && Number(response.Data) === pid,'same PowerShell process');
+        const providers=await bound(service.invokeMethod('GetProviders',[],false),'provider scheduler',15000);
+        const fileSystem=!providers.Error && Array.isArray(providers.Data) && providers.Data.includes('FileSystem');
+        report('providers',{stage,fileSystem});
+        check(fileSystem,'editor runspace returned FileSystem');
         await checkIndex(service);
         check(service.countAddWorkspaceFolder === generation,'exact workspace replay count');
         const confirmations=transport.countConfirm;

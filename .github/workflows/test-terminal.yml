@@ -39,7 +39,7 @@ jobs:
           - { extension: '2026.1.2', track: repeat, keep: true, shard: 5 }
           - { extension: '2026.1.2', track: repeat, keep: false, shard: 5 }
     env:
-      PRODUCT: f6a0935083864e7cbb7b09df78bf5eb274e1a5ab
+      PRODUCT: 8ddceac3414d1d61188e1c6af86fd3a785ccd661
       TRACK: ${{ matrix.track }}
       KEEP: ${{ matrix.keep }}
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a

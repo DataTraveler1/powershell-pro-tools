@@ -86,6 +86,19 @@ $before = @(Get-ChildItem -LiteralPath $temp.FullName).Count
 $instance.Extract('absent')
 $instance.Dispose()
 Assert-Observed (!$instance.Location -and $before -eq @(Get-ChildItem -LiteralPath $temp.FullName).Count) 'absent modules create no file or directory'
+$program = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+$loader = $program.GetType('PowerShellToolsPro.Packager.ConsoleHost.ModuleDirectory', $true)
+$resource = $program.GetManifestResourceNames() | Where-Object { $_ -like '*.Modules.zip' }
+$instance = [Activator]::CreateInstance($loader, $true)
+$stopped = $false
+try {
+    $instance.Extract($resource)
+    $stage = $instance.Location
+    if (!(Test-Path "$stage/EmbeddedFixture/EmbeddedFixture.psm1")) { throw 'Missing module' }
+    throw [OperationCanceledException]::new('fixture')
+} catch [OperationCanceledException] { $stopped = $true }
+finally { $instance.Dispose() }
+Assert-Observed ($stopped -and !(Test-Path -LiteralPath $stage)) 'cancellation retains original error and clears staged files'
 $null = New-FixtureHost 'service' -Service
 $coreExe = New-FixtureHost 'core' -Core
 $corePath = Read-Fixture (Start-Fixture $coreExe)

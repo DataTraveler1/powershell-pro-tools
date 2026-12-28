@@ -7,7 +7,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   SIGNING_CODE: 'false'
-  SOURCE: d3a1ae503f4122070df6245846079dce18b19750
+  SOURCE: 0b6bdfa3bfdb200972256006f93fec68b4be8b5f
 jobs:
   stage:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'

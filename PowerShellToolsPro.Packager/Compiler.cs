@@ -473,7 +473,9 @@ namespace PowerShellToolsPro.Packager
             {
                 references.Add(new XElement("ItemGroup",
                   new XElement("Reference",
-                      new XAttribute("Include", "System.Windows.Forms"))
+                      new XAttribute("Include", "System.Windows.Forms")),
+                    new XElement("Reference",
+                      new XAttribute("Include", "System.IO.Compression"))
                   ));
 
                 references.Add(new XElement("ItemGroup",

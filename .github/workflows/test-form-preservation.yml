@@ -15,7 +15,7 @@ env:
   BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
 jobs:
   designer:
-    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[cmdlet-only]')
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[editor-only]') && !contains(github.event.head_commit.message, '[cmdlet-only]')
     name: Failed resource save and retry
     runs-on: windows-latest
     timeout-minutes: 10
@@ -39,7 +39,7 @@ jobs:
           if-no-files-found: error
   package:
     name: Package ${{ matrix.tree }}
-    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[cmdlet-only]') && !contains(github.event.head_commit.message, '[designer-only]')
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[editor-only]') && !contains(github.event.head_commit.message, '[cmdlet-only]') && !contains(github.event.head_commit.message, '[designer-only]')
     runs-on: windows-latest
     timeout-minutes: 24
     strategy:
@@ -120,7 +120,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   cmdlets:
-    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[designer-only]')
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[editor-only]') && !contains(github.event.head_commit.message, '[designer-only]')
     name: Verify the locked module, aliases and compiler failures
     runs-on: windows-latest
     timeout-minutes: 15
@@ -156,5 +156,44 @@ jobs:
         with:
           name: module-results
           path: ${{ runner.temp }}/checks/*.json
+          retention-days: 14
+          if-no-files-found: error
+  editor:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[designer-only]')
+    name: Verify interrupted output replacement on ${{ matrix.mode }}
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: control
+            source: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+    env:
+      PRODUCT: ${{ matrix.source }}
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Exercise file operations against the locked extension
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --quiet --detach "$env:RUNNER_TEMP/source" $env:PRODUCT
+          Set-Location "$env:RUNNER_TEMP/source/vscode/powershellprotools"
+          if ((git rev-parse HEAD) -cne $env:PRODUCT) {throw 'Wrong product'}
+          npm ci --no-audit --no-fund
+          npm run compile
+          node "$env:GITHUB_WORKSPACE/.github/tests/generate-tool/commit-faults.cjs" "$pwd/out/extension.js" "$env:RUNNER_TEMP/editor" $env:MODE "$env:RUNNER_TEMP/results.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: editor-${{ matrix.mode }}
+          path: ${{ runner.temp }}/results.json
           retention-days: 14
           if-no-files-found: error

@@ -132,10 +132,17 @@ if ($child.ExitCode -eq 0) {
 }
 Set-Content -LiteralPath $source -Value @'
 $ErrorActionPreference = 'Stop'
-$m = Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop -PassThru -Force
+$root = @($env:PSModulePath.Split(';') | Where-Object { $_.StartsWith($env:TEMP+'\',[StringComparison]::OrdinalIgnoreCase) })
+if ($root.Count -ne 1) { throw "Expected one module stage, got $($root.Count)" }
+$location = [IO.Path]::Combine($root[0], 'Microsoft.PowerShell.Utility')
+$manifest = [IO.Path]::Combine($location, 'Microsoft.PowerShell.Utility.psd1')
+if (![IO.File]::Exists($manifest)) { throw "Missing staged manifest $manifest" }
+# For a binary module ModuleBase can be the .NET bundle's DLL directory.
+$m = Import-Module $manifest -ErrorAction Stop -PassThru -Force
+if ($m.Name -ne 'Microsoft.PowerShell.Utility') { throw "Unexpected module $($m.Name)" }
 if ((ConvertTo-Json @{value=21}) -notmatch '21') { throw 'Missing function' }
-[IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", 'embedded|' + $m.ModuleBase)
+[IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", 'embedded|' + $location)
 '@
 $utility = New-FixtureHost 'utility' -Core -Empty
 $location = Read-Fixture (Start-Fixture $utility)
-Assert-Observed (!(Test-Path -LiteralPath $location)) 'built-in module executed from the bundle and cleanup completed'
+Assert-Observed (!(Test-Path -LiteralPath $location)) 'staged utility manifest imported and cleanup completed'

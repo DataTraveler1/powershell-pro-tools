@@ -9,14 +9,22 @@ const guarded = mode === 'guarded';
 function record(event, detail = {}) {
     fs.appendFileSync(report,JSON.stringify({mode,event,...detail}) + '\n');
 }
-async function run() {
+async function run(context) {
     const {workspace, Uri, WorkspaceEdit} = vscode;
     const enabled = workspace.getConfiguration('terminal.integrated').get('enablePersistentSessions');
     const ms = vscode.extensions.getExtension('ms-vscode.powershell');
     record('start',{...versions,editor:vscode.version,microsoft:ms.packageJSON.version,enabled});
     assert.equal(enabled,false);
+    const terminal = vscode.window.createTerminal({name:'PPT-control',shellPath:process.env.ComSpec,shellArgs:['/d','/q']});
+    record('control',{pid:await terminal.processId});
+    const api = await ms.activate();
+    const id = api.registerExternalExtension(context.extension.id);
+    context.subscriptions.push({dispose:()=>api.unregisterExternalExtension(id)});
+    await api.waitUntilStarted(id);
+    record('ready',{version:(await api.getPowerShellVersionDetails(id)).version});
     const service = await vscode.extensions.getExtension('ironmansoftware.powershellprotools').activate();
     assert.equal(service.status,2);
+    record('connected');
     const terminals = vscode.window.terminals.filter(t=>t.name === 'PowerShell Extension');
     assert.equal(terminals.length,1);
     const pid = await terminals[0].processId;
@@ -105,10 +113,22 @@ async function run() {
         await observe('readd-root',[c,d],[['Get-Saved'],['Get-Right']]);
         const current = await service.invokeMethod('ExecutePowerShell',['$PID'],false);
         assert.equal(Number(current.Data),pid);
+        const active = await workspace.openTextDocument(c);
+        const project = new WorkspaceEdit();
+        project.replace(c,active.lineAt(0).range,'function Get-Projected { param($Value) $Value }\nGet-Projected 42');
+        assert.equal(await workspace.applyEdit(project),true);
+        assert.equal(await active.save(),true);
+        await observe('projected',[c],[['Get-Projected']]);
+        const [definition] = await service.GetFunctionDefinitions(c.fsPath,right.fsPath);
+        assert.equal(definition.References.length,1);
+        assert.equal(definition.References[0].Line,1);
+        assert.equal(definition.References[0].FileName.toLowerCase(),c.fsPath.toLowerCase());
+        record('references',{count:definition.References.length,line:definition.References[0].Line});
     }
 }
-exports.activate = () => {
+exports.activate = context => {
     if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== 'DataTraveler1/powershell-pro-tools') return;
-    run().then(()=>record('done'),error=>record('failure',{message:String(error.message || error).slice(0,260)}))
+    const deadline = new Promise((_,reject)=>setTimeout(()=>reject(new Error('Probe deadline')),85000));
+    Promise.race([run(context),deadline]).then(()=>record('done'),error=>record('failure',{message:String(error.message || error).slice(0,260)}))
         .finally(()=>vscode.commands.executeCommand('workbench.action.quit'));
 };

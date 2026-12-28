@@ -38,6 +38,8 @@ function Test-Editor([string]$Case) {
         'update.mode'='none'; 'extensions.autoUpdate'=$false; 'extensions.autoCheckUpdates'=$false
         'telemetry.telemetryLevel'='off'; 'workbench.startupEditor'='none'; 'window.confirmBeforeClose'='never'
         'powershell.enableProfileLoading'=$false; 'powershell.promptToUpdatePowerShell'=$false
+        # Select a startup root in this two-folder fixture without a workspace picker.
+        'powershell.startAutomatically'=$true; 'powershell.cwd'='left'
         'terminal.integrated.confirmOnExit'='never'; 'terminal.integrated.confirmOnKill'='never'
         'terminal.integrated.enablePersistentSessions'=$false
         'poshProTools.statusBar.performanceVisibility'=$false
@@ -72,7 +74,12 @@ function Test-Editor([string]$Case) {
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
                    '--disable-updates','--disable-telemetry',"--user-data-dir=$user","--extensions-dir=$ext",$project)
     $editor = Start-Process "$root/editor/Code.exe" -ArgumentList $arguments -PassThru -WindowStyle Hidden
-    if (!$editor.WaitForExit(140000)) { $editor.Kill($true); throw 'Editor timeout' }
+    if (!$editor.WaitForExit(110000)) {
+        $editor.Kill($true)
+        if (Test-Path $report) { Get-Content $report | Write-Host }
+        Get-ChildItem "$user/logs" -Filter exthost.log -Recurse | Select-String -Pattern 'workspace-probe|Activating extension .+ failed' | Select-Object -Last 10 | ForEach-Object { Write-Host $_.Line }
+        throw 'Editor timeout'
+    }
     if (!(Test-Path $report)) { throw 'Editor probe missing' }
     Get-Content $report | Write-Host
     $events = @(Get-Content $report | ForEach-Object { $_ | ConvertFrom-Json })

@@ -60,7 +60,7 @@ jobs:
       PRODUCT: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
       BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
       CLIENT: 44ac70759adef04d068885d008f524f7cad9e352
-      SERVER: 2360975833a2607f646e80ccf8b3389fe1d7c54c
+      SERVER: 0bd1ec1baf80c8c794f3570e49e4e2c82e042f0e
       HARNESS: 6f3fba7bceee4b7e58fbd0ea0f332f728fbc1294
       EDITOR: '1.151.1'
       PSEXT: '2025.4.0'

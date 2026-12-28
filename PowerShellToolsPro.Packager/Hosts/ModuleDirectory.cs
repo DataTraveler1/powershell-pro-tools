@@ -4,13 +4,14 @@
     using System.Collections.Generic;
     using System.IO;
     using System.IO.Compression;
+    using System.Security.Cryptography;
 
     // This source is embedded in each generated host. Cleanup stays in the instance
     // that created the files. Never accept a cleanup target from the command line.
     internal sealed class ModuleDirectory : IDisposable
     {
         private readonly List<string> directories = new List<string>();
-        private readonly List<string> files = new List<string>();
+        private readonly Dictionary<string, string> files = new Dictionary<string, string>();
         private bool disposed;
 
         public string Location { get; private set; }
@@ -67,10 +68,14 @@
                 }
 
                 using (var input = entry.Open())
+                using (var digest = SHA256.Create())
                 using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    files.Add(path);
-                    input.CopyTo(output);
+                    using (var writer = new CryptoStream(output, digest, CryptoStreamMode.Write))
+                    {
+                        input.CopyTo(writer);
+                    }
+                    files.Add(path, Convert.ToBase64String(digest.Hash));
                 }
             }
         }
@@ -93,7 +98,7 @@
         {
             if (disposed) return;
             disposed = true;
-            foreach (var path in files) Remove(path, false);
+            foreach (var path in files.Keys) Remove(path, false);
             for (var i = directories.Count - 1; i >= 0; i--) Remove(directories[i], true);
         }
 
@@ -108,8 +113,20 @@
                     if (current == Location) break;
                 }
 
-                if (directory) Directory.Delete(path);
-                else File.Delete(path);
+                if (directory)
+                {
+                    Directory.Delete(path);
+                    return;
+                }
+
+                // A script may replace a module while it is running. Neither a
+                // filename nor a matching timestamp and length proves ownership.
+                using (var input = File.OpenRead(path))
+                using (var digest = SHA256.Create())
+                {
+                    if (Convert.ToBase64String(digest.ComputeHash(input)) != files[path]) return;
+                }
+                File.Delete(path);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {

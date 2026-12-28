@@ -32,7 +32,7 @@ namespace PowerShellProTools.Host
                 if (workspace.Removed) return;
                 var next = new Workspace(workspace.Root);
                 // A directory change can affect any descendant, including deleted scripts.
-                if (paths == null || paths.Any(path => !IsScript(path) || Directory.Exists(path) ||
+                if (paths == null || paths.Any(path => Directory.Exists(path) ||
                     path.Equals(workspace.Root, StringComparison.OrdinalIgnoreCase) || Workspace.Contains(path, workspace.Root) ||
                     workspace.FunctionDefinitions.Any(f => Workspace.Contains(path, f.FileName)) ||
                     workspace.Variables.Any(v => Workspace.Contains(path, v.FileName)) ||
@@ -52,6 +52,8 @@ namespace PowerShellProTools.Host
                 }
                 else
                 {
+                    paths.RemoveWhere(path => !IsScript(path));
+                    if (paths.Count == 0) return;
                     next.FunctionDefinitions.AddRange(workspace.FunctionDefinitions.Where(f => !paths.Contains(f.FileName)));
                     next.Variables.AddRange(workspace.Variables.Where(v => !paths.Contains(v.FileName)));
                     next.ClassDefinitions.AddRange(workspace.ClassDefinitions.Where(c => !paths.Contains(c.FileName)));
@@ -288,8 +290,11 @@ namespace PowerShellProTools.Host
         public string FileName { get; set; }
         public int Line { get; set; }
         public int Character { get; set; }
+        // Keep parent-linked PowerShell syntax trees inside the host.
+        [Newtonsoft.Json.JsonIgnore]
         public FunctionDefinitionAst Ast { get; set; }
         public List<ReferenceLocation> References { get; set; } = new List<ReferenceLocation>();
+        [Newtonsoft.Json.JsonIgnore]
         public List<VariableExpressionAst> Variables { get; set; } = new List<VariableExpressionAst>();
     }
 
@@ -302,6 +307,7 @@ namespace PowerShellProTools.Host
 
     public class ReferenceLocation
     {
+        [Newtonsoft.Json.JsonIgnore]
         public Ast Ast { get; set; }
         public string FileName { get; set; }
         public int Line { get; set; }

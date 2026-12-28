@@ -20,7 +20,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     env:
-      PRODUCT: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+      PRODUCT: a1e6db0bd3d5a2bf26f23827008d8e8fca9cc67d
+      DESIGNER_FIXED: 'yes'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

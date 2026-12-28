@@ -104,6 +104,61 @@ async function observeOptions(api, ms, version, moment) {
         report('options',entry);
     }
 }
+async function verifyResolver(ms, id, pid, moment) {
+    const {resolvePowerShellSession,isCurrentPowerShellSession} = require('./resolver.js');
+    const resolved = await bound(resolvePowerShellSession(ms,id,false), 'pairing', 12000);
+    const same = !!resolved && resolved.pid === pid && await resolved.terminal.processId === pid;
+    const current = isCurrentPowerShellSession(resolved);
+    report('resolver', {moment,same,current});
+    return same && current;
+}
+async function checkDebugger(api, ms, id, pid, temporary) {
+    const [folder] = vscode.workspace.workspaceFolders;
+    const file = path.join(folder.uri.fsPath, 'debug.id');
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    const label = temporary ? 'temporary' : 'main';
+    let session;
+    const opened = vscode.debug.onDidStartDebugSession(value => { if (value.type === 'PowerShell') session = value; });
+    let finished = false;
+    const closed = vscode.debug.onDidTerminateDebugSession(value => { if (session && value.id === session.id) finished = true; });
+    try {
+        const launched = await bound(vscode.debug.startDebugging(folder, {
+            name:'PowerShell identity smoke', type:'PowerShell', request:'launch',
+            script:path.join(folder.uri.fsPath,'debug.ps1'), cwd:folder.uri.fsPath,
+            createTemporaryIntegratedConsole:temporary, temporaryConsoleWindowActionOnDebugEnd:'close'
+        }), 'debugger launch', 25000);
+        report('debug-start', {temporary,launched});
+        for (let attempt=0;attempt<160 && !fs.existsSync(file);attempt++) await pause(125);
+        const observed = fs.existsSync(file) ? Number(fs.readFileSync(file,'utf8')) : 0;
+        const terms = await snapshot();
+        const found = !!observed && terms.some(t=>t.pid === observed);
+        const active = vscode.debug.activeDebugSession;
+        const matched = !!session && session.id === active?.id;
+        const exposesPid = !!Number(active?.configuration?.processId);
+        report('debug-role',{temporary,found,matched,exposesPid,main:observed === pid});
+        await observeOptions(api, ms, await api.getPowerShellVersionDetails(id), label);
+        const selected = await verifyResolver(ms,id,pid,label);
+        for (let attempt=0;attempt<160 && !finished;attempt++) await pause(125);
+        report('debug-end',{temporary,finished,selected});
+        return found && (observed === pid) !== temporary && selected && finished;
+    } finally { opened.dispose(); closed.dispose(); }
+}
+async function checkDuplicate(ms, id, pid) {
+    const output = new vscode.EventEmitter();
+    let inputs = 0;
+    const sink = vscode.window.createTerminal({
+        name: 'PowerShell Extension',
+        pty: {onDidWrite:output.event,open(){},close(){},handleInput(){inputs++;}}
+    });
+    sink.show(true);
+    await pause(750);
+    const duplicate = vscode.window.terminals.filter(t=>t.name === 'PowerShell Extension').length === 2;
+    const selected = await verifyResolver(ms,id,pid,'duplicate');
+    report('duplicate',{duplicate,selected,inputs});
+    sink.dispose();
+    output.dispose();
+    return duplicate && selected && !inputs;
+}
 async function run(context) {
     const ms = vscode.extensions.getExtension('ms-vscode.powershell');
     const ppt = vscode.extensions.getExtension('ironmansoftware.powershellprotools');
@@ -137,6 +192,8 @@ async function run(context) {
     report('ready', { version: version.version, api: Object.keys(api).sort() });
     const pid = await mainPid('before');
     await observeOptions(api, ms, version, 'before');
+    let initial;
+    if (config.debug) initial = await verifyResolver(ms,id,pid,'initial');
     if (ppt && pid) {
         const activation = waiting || ppt.activate();
         if (enabled && config.mode === 'guarded') {
@@ -163,6 +220,13 @@ async function run(context) {
         report('replaced', { changed: next !== pid, previous: await reverse(pid), current: await reverse(next) });
         if (next === pid) throw new Error('Restart did not replace the session');
         await observeOptions(api, ms, await api.getPowerShellVersionDetails(id), 'replacement');
+        if (config.debug) {
+            const paired = await verifyResolver(ms,id,next,'replacement');
+            const main = await checkDebugger(api,ms,id,next,false);
+            const temporary = await checkDebugger(api,ms,id,next,true);
+            const duplicate = await checkDuplicate(ms,id,next);
+            if (!initial || !paired || !main || !temporary || !duplicate) throw new Error('Debugger role mismatch');
+        }
     }
     if (config.cycle && phase !== 'relaunch') {
         const [next, command] = {

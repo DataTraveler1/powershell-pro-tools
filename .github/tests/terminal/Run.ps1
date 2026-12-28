@@ -13,7 +13,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     Write-Host "Testing $name on VS Code $env:EDITOR, Microsoft PowerShell $env:PSEXT"
     $null = New-Item -Type Directory -Path "$user/User",$probe,"$project/.vscode"
     $settings = @{
-        'update.mode'='none'; 'extensions.autoUpdate'=$false; 'extensions.autoCheckUpdates'=$false
+        'update.mode'='none'; 'extensions.autoUpdate'='off'; 'extensions.autoCheckUpdates'=$false
         'telemetry.telemetryLevel'='off'; 'workbench.startupEditor'='none'; 'window.confirmBeforeClose'='never'
         'powershell.enableProfileLoading'=$false; 'powershell.promptToUpdatePowerShell'=$false
         'powershell.startAutomatically'=($Scenario -ne '-manual')
@@ -35,6 +35,13 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
         Copy-Item "$root/guarded" $target -Recurse
     }
     Copy-Item "$PSScriptRoot/probe.js" $probe
+    if ($Scenario -eq '-debug') {
+        Copy-Item "$root/resolver.js" $probe
+        @'
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'debug.id'), [string]$PID)
+Start-Sleep -Seconds 6
+'@ | Set-Content "$project/debug.ps1"
+    }
     @{
         name='ppt-probe'; publisher='fixture'; version='0.0.1'; main='./probe.js'
         engines=@{vscode='^1.95.0'}; activationEvents=@('onStartupFinished')
@@ -42,6 +49,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     @{
         report=$report; enabled=$Enabled; mode=$Mode; version=$env:PSEXT
         ambiguity=($Scenario -eq '-selection'); manual=($Scenario -eq '-manual')
+        debug=($Scenario -eq '-debug')
         restart=$Restart.IsPresent; cycle=$Cycle.IsPresent
     } | ConvertTo-Json | Set-Content "$probe/case.json"
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -100,7 +108,11 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-Test-TerminalCase microsoft $true -Restart
-Test-TerminalCase guarded $true -Restart
-Test-TerminalCase guarded $false -Restart
+if ($env:RESOLVER) {
+    Test-TerminalCase microsoft $true -Restart -Scenario '-debug'
+} else {
+    Test-TerminalCase microsoft $true -Restart
+    Test-TerminalCase guarded $true -Restart
+    Test-TerminalCase guarded $false -Restart
+}
 if ($errorsSeen.Count) { throw ($errorsSeen -join ' / ') }

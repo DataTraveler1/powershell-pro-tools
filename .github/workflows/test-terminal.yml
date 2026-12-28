@@ -19,6 +19,7 @@ jobs:
     env:
       PRODUCT: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+      RESOLVER: ea6d33cfad05665d400ae719bb5147ce8db25110
       PSEXT: ${{ matrix.extension }}
       EDITOR: '1.151.1'
       SIGNING_CODE: 'false'

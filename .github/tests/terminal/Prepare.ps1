@@ -30,6 +30,10 @@ $record = [ordered]@{
     image=$env:ImageVersion; bundles=@{}
 }
 $revisions = [ordered]@{ guarded=$env:PRODUCT }
+if ($env:RESOLVER) {
+    git worktree add --quiet --detach "$root/resolver-src" $env:RESOLVER
+    git diff --exit-code $env:CONTROL $env:RESOLVER -- . ':!vscode/powershellprotools/src/services/powerShellSession.ts'
+}
 foreach ($variant in $revisions.Keys) {
     $sha = $revisions[$variant]
     $source = "$root/src-$variant"
@@ -42,6 +46,11 @@ foreach ($variant in $revisions.Keys) {
         Push-Location vscode/powershellprotools
         try {
             npm ci --no-audit --no-fund
+            if ($env:RESOLVER) {
+                $file = "$root/resolver-src/vscode/powershellprotools/src/services/powerShellSession.ts"
+                & ./node_modules/.bin/esbuild.cmd $file --bundle --platform=node --format=cjs --external:vscode "--outfile=$root/resolver.js"
+                $record.resolver = $env:RESOLVER
+            }
             npm run compile
             Copy-Item package.json,media,resources,logo.png $out -Recurse
             Copy-Item out/extension.js "$out/out"

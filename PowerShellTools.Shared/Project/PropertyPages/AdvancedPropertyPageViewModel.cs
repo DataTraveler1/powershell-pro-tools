@@ -91,6 +91,7 @@ namespace PowerShellTools.Shared.Project.PropertyPages
                 "7.4.7",
                 "7.5.0",
                 "7.6.7",
+                "7.6.11",
                 "7.7.1"
             };
 

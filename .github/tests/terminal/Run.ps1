@@ -21,7 +21,6 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
         'terminal.integrated.confirmOnExit'='never'; 'terminal.integrated.confirmOnKill'='never'
         'terminal.integrated.enablePersistentSessions'=$Enabled -xor $Override.IsPresent
         'terminal.integrated.persistentSessionReviveProcess'='onExitAndWindowClose'
-        'poshProTools.statusBar.performanceVisibility'=$false
     }
     $settings | ConvertTo-Json | Set-Content "$user/User/settings.json"
     $workspace = @{}

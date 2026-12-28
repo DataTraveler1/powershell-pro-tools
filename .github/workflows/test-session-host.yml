@@ -16,7 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - revision: 946bde279b967ce06e18f64cc11df37b4e629bd8
+          - revision: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+            label: original
+            fixed: 'no'
+          - revision: f04fbd1ba48896348f886912f537b420a6db3f9f
             label: candidate
             fixed: 'yes'
     env:
@@ -38,6 +41,35 @@ jobs:
         run: ./.github/tests/session-host/Prepare.ps1
       - name: Test real PowerShell session and pipes
         run: ./.github/tests/session-host/Run.ps1
+      - name: Check reverse cmdlet connection deadline
+        timeout-minutes: 2
+        run: ./.github/tests/session-host/Reverse.ps1
+      - name: Run locked host regression tests
+        if: always() && matrix.fixed == 'yes'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location "$env:RUNNER_TEMP/source"
+          $env:PSModuleAnalysisCachePath="$env:RUNNER_TEMP/host.cache"
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
+          dotnet test $project -c Release --no-restore --no-build --logger "trx;LogFileName=host.trx" --results-directory "$env:RUNNER_TEMP/reports" --blame-hang-timeout 80s
+          $counts=([xml](Get-Content "$env:RUNNER_TEMP/reports/host.trx" -Raw)).TestRun.ResultSummary.Counters
+          if ($counts.total -ne 47 -or $counts.passed -ne 47) {throw 'Unexpected host suite'}
+      - name: Verify generated session switch help
+        if: matrix.fixed == 'yes'
+        run: |
+          Set-Location "$env:RUNNER_TEMP/source"
+          $name='PowerShellProTools.VSCode.dll-Help.xml'
+          $out=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/help"
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          .\HostInjection\CreateHelp.ps1 -OutputPath $out.FullName
+          $expected=(Get-Content "HostInjection/en-US/$name" -Raw).Split('<command:name>Start-PoshToolsServer</command:name>')[-1]
+          $actual=(Get-Content "$out/$name" -Raw).Split('<command:name>Start-PoshToolsServer</command:name>')[-1]
+          if ($actual -cne $expected -or !$actual.Contains('<maml:name>Session</maml:name>')) {
+            Write-Host $actual
+            throw 'Host session help mismatch'
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

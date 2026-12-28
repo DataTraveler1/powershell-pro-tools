@@ -219,11 +219,17 @@ async function checkSession(first,start,owner,reverse,contextTerminal) {
     await closed(first);
     await check(next,'replaced');
     assert.ok(await pending);
-    const readState="@(Get-Runspace | Where-Object { $_.InstanceId -eq '"+workerId+"' -and $_.RunspaceStateInfo.State -eq 'Opened' }).Count";
-    const status=await invoke(next.name,'ExecutePowerShell',[readState]);
-    assert.ok(!status.Error,status.Error);
-    report('retired-runspace',{stillOpen:status.Data});
-    assert.equal(status.Data,'1');
+    const readState="@(Get-Runspace | Where-Object { $_.InstanceId -eq '"+workerId+"' -and $_.RunspaceStateInfo.State -notin 'Closed','Broken' }).Count";
+    const started=Date.now();
+    let status;
+    do {
+        status=await invoke(next.name,'ExecutePowerShell',[readState]);
+        assert.ok(!status.Error,status.Error);
+        if(status.Data==='0')break;
+        await sleep(100);
+    } while(Date.now()-started<3000);
+    report('retired-runspace',{stillActive:status.Data,elapsed:Date.now()-started});
+    assert.equal(status.Data,'0');
     const abandoned=await open(next.name);
     abandoned.write('incomplete');
     await sleep(100);

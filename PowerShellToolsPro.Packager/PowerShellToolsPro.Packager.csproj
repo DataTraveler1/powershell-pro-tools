@@ -20,7 +20,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="Hosts\ModuleDirectory.cs" />
     <EmbeddedResource Include="Hosts\ModuleDirectory.cs" />
     <Compile Remove="Hosts\Assembly\AssemblyPowerShellHost.cs" />
     <Compile Remove="Hosts\Assembly\AssemblyPowerShellHostUserInterface.cs" />

@@ -1,6 +1,6 @@
-﻿using PowerShellProTools.Host;
-using PowerShellToolsPro;
+﻿using PowerShellToolsPro;
 using System.Management.Automation;
+using System.Management.Automation.Runspaces;
 using System.Threading.Tasks;
 
 namespace PowerShellProTools.Common
@@ -11,8 +11,20 @@ namespace PowerShellProTools.Common
         [Parameter(Position = 0)]
         public string PipeName { get; set; }
 
+        [Parameter()]
+        public SwitchParameter Session { get; set; }
+
         protected override void EndProcessing()
         {
+            if (Session)
+            {
+                if (Host?.Name != "Visual Studio Code Host" || Runspace.DefaultRunspace == null)
+                    throw new PSInvalidOperationException("A session requires the Visual Studio Code host.");
+
+                PoshToolsServer.StartSession(PipeName, Runspace.DefaultRunspace);
+                return;
+            }
+
             var server = new PoshToolsServer();
 
             _ = Task.Run(() =>

@@ -13,31 +13,52 @@ namespace PowerShellProTools
 {
     public static class IntelliSenseManager
     {
-        private static MethodInfo _invokePSCommandMethod;
-        private static MethodInfo _invokePSCommandMethodNonGeneric;
-        private static object _internalHost;
-        private static object _executionOptions;
+        // The legacy bridge keeps its static entry points. New sessions own their
+        // scheduler, so a replacement cannot redirect a pending command.
+        private static Scheduler _scheduler;
 
-        public static void InvokeCommand(string command)
+        public static void InvokeCommand(string command) => _scheduler.InvokeCommand(command);
+
+        public static object InvokeCommandWithResult(string command) => _scheduler.InvokeCommandWithResult(command);
+
+        public sealed class Scheduler
         {
-            var source = new CancellationTokenSource();
-            var psCommand = new PSCommand();
-            psCommand.AddScript(command);
+            private readonly MethodInfo _invokePSCommandMethod;
+            private readonly MethodInfo _invokePSCommandMethodNonGeneric;
+            private readonly object _internalHost;
+            private readonly object _executionOptions;
+            private readonly CancellationToken _lifetime;
 
-            var task = (Task)_invokePSCommandMethodNonGeneric.Invoke(_internalHost, new object[] { psCommand, source.Token, _executionOptions });
-            task.Wait();
-        }
+            internal Scheduler(Runspace runspace, CancellationToken lifetime)
+            {
+                _lifetime = lifetime;
+                var host = runspace.GetType().GetProperty("Host", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(runspace);
+                _internalHost = host.GetType().GetField("_internalHost", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(host);
+                var type = _internalHost.GetType().Assembly.GetType("Microsoft.PowerShell.EditorServices.Services.PowerShell.Execution.PowerShellExecutionOptions");
+                _executionOptions = Activator.CreateInstance(type);
+                _invokePSCommandMethod = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && m.IsGenericMethodDefinition);
+                _invokePSCommandMethodNonGeneric = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && !m.IsGenericMethodDefinition);
+            }
 
-        public static object InvokeCommandWithResult(string command)
-        {
-            var source = new CancellationTokenSource();
-            var psCommand = new PSCommand();
-            psCommand.AddScript(command);
+            public void InvokeCommand(string command)
+            {
+                _lifetime.ThrowIfCancellationRequested();
+                var psCommand = new PSCommand().AddScript(command);
+                var task = (Task)_invokePSCommandMethodNonGeneric.Invoke(_internalHost, new object[] { psCommand, _lifetime, _executionOptions });
+                task.Wait(_lifetime);
+            }
 
-            var genericMethod = _invokePSCommandMethod.MakeGenericMethod(typeof(object));
+            public object InvokeCommandWithResult(string command) => Invoke(command, _lifetime);
 
-            var task = (Task<IReadOnlyList<object>>)genericMethod.Invoke(_internalHost, new object[] { psCommand, source.Token, _executionOptions });
-            return task.Result;
+            internal IReadOnlyList<object> Invoke(string command, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                var psCommand = new PSCommand().AddScript(command);
+                var method = _invokePSCommandMethod.MakeGenericMethod(typeof(object));
+                var task = (Task<IReadOnlyList<object>>)method.Invoke(_internalHost, new object[] { psCommand, token, _executionOptions });
+                task.Wait(token);
+                return task.GetAwaiter().GetResult();
+            }
         }
 
         public static bool Isv3()
@@ -55,12 +76,7 @@ namespace PowerShellProTools
                 powerShell.AddScript($"Get-Runspace -Id {id}");
                 var runspace = powerShell.Invoke<Runspace>().FirstOrDefault();
 
-                var host = runspace.GetType().GetProperty("Host", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(runspace);
-                _internalHost = host.GetType().GetField("_internalHost", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(host);
-                var type = _internalHost.GetType().Assembly.GetType("Microsoft.PowerShell.EditorServices.Services.PowerShell.Execution.PowerShellExecutionOptions");
-                _executionOptions = Activator.CreateInstance(type);
-                _invokePSCommandMethod = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && m.IsGenericMethodDefinition);
-                _invokePSCommandMethodNonGeneric = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && !m.IsGenericMethodDefinition);
+                _scheduler = new Scheduler(runspace, CancellationToken.None);
             }
         }
 

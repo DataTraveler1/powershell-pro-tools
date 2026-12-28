@@ -20,7 +20,7 @@ Starts the PowerShell Pro Tools VS Code host server.
 ### __AllParameterSets
 
 ```
-Start-PoshToolsServer [[-PipeName] <string>] [<CommonParameters>]
+Start-PoshToolsServer [[-PipeName] <string>] [-Session] [<CommonParameters>]
 ```
 
 ## ALIASES
@@ -54,6 +54,27 @@ Aliases: []
 ParameterSets:
 - Name: (All)
   Position: 0
+  IsRequired: false
+  ValueFromPipeline: false
+  ValueFromPipelineByPropertyName: false
+  ValueFromRemainingArguments: false
+DontShow: false
+AcceptedValues: []
+HelpMessage: ''
+```
+
+### -Session
+
+Binds the server to the current VS Code runspace and replaces any earlier session server in the same process. The extension must connect the log pipe and confirm a reverse challenge before using the session. Omit this switch for the legacy protocol.
+
+```yaml
+Type: System.Management.Automation.SwitchParameter
+DefaultValue: False
+SupportsWildcards: false
+Aliases: []
+ParameterSets:
+- Name: (All)
+  Position: Named
   IsRequired: false
   ValueFromPipeline: false
   ValueFromPipelineByPropertyName: false

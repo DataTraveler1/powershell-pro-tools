@@ -29,7 +29,7 @@ using System.Threading.Tasks;
 
 namespace PowerShellToolsPro
 {
-    public class PoshToolsServer : PSHost, IPoshToolsServer
+    public partial class PoshToolsServer : PSHost, IPoshToolsServer
     {
         private Runspace _runspace;
         private RapidSenseService _rapidSenseService;
@@ -102,43 +102,7 @@ namespace PowerShellToolsPro
                         if (input == null) { continue; }
                         if (input == "exit") { break; }
 
-                        var response = new Response();
-                        string methodName = null;
-                        try
-                        {
-                            var decodedRequest = Encoding.UTF8.GetString(Convert.FromBase64String(input));
-                            var request = JsonConvert.DeserializeObject<Request>(decodedRequest);
-
-                            // The wire protocol supplies no type arguments for generic helper overloads.
-                            var method = GetType().GetMethods().SingleOrDefault(m =>
-                                m.Name == request.Method && !m.ContainsGenericParameters);
-                            methodName = method?.Name;
-
-
-                            if (method == null)
-                            {
-                                response.Error = $"Method not found: {request.Method}";
-                            }
-                            else
-                            {
-                                var args = new List<object>();
-
-                                int index = 0;
-                                foreach (var parameter in method.GetParameters())
-                                {
-                                    args.Add(Convert.ChangeType(request.Args.ElementAt(index), parameter.ParameterType));
-                                    index++;
-                                }
-
-                                response.Data = method.Invoke(this, args.ToArray());
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            WriteLog($"Exception running command: ${methodName} {ex}");
-                            response.Error = ex.ToString();
-                        }
-
+                        var response = Dispatch(input);
                         var json = JsonConvert.SerializeObject(response);
                         var output = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
                         var data = Encoding.UTF8.GetBytes(output);
@@ -165,7 +129,56 @@ namespace PowerShellToolsPro
             finally
             {
                 Server.Dispose();
+                (_serverLogger as PipeLogger)?.Dispose();
             }
+        }
+
+        private Response Dispatch(string input)
+        {
+            var response = new Response();
+            string methodName = null;
+            try
+            {
+                var decodedRequest = Encoding.UTF8.GetString(Convert.FromBase64String(input));
+                var request = JsonConvert.DeserializeObject<Request>(decodedRequest);
+                if (_sessionLifetime != null)
+                {
+                    _sessionLifetime.Token.ThrowIfCancellationRequested();
+                    if (!_sessionReady && request.Method != nameof(Connect) &&
+                        request.Method != nameof(ConfirmSession) && request.Method != nameof(RetireSession))
+                        throw new InvalidOperationException("Session handshake is incomplete.");
+                }
+
+                // The wire protocol supplies no type arguments for generic helper overloads.
+                var method = GetType().GetMethods().SingleOrDefault(m =>
+                    m.Name == request.Method && !m.ContainsGenericParameters &&
+                    (_sessionLifetime == null || (!m.IsStatic && m.Name != nameof(Start))));
+                methodName = method?.Name;
+
+                if (method == null)
+                {
+                    response.Error = $"Method not found: {request.Method}";
+                }
+                else
+                {
+                    var args = new List<object>();
+
+                    int index = 0;
+                    foreach (var parameter in method.GetParameters())
+                    {
+                        args.Add(Convert.ChangeType(request.Args.ElementAt(index), parameter.ParameterType));
+                        index++;
+                    }
+
+                    response.Data = method.Invoke(this, args.ToArray());
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteLog($"Exception running command: ${methodName} {ex}");
+                response.Error = ex.ToString();
+            }
+            return response;
         }
 
         public AstNode[] GetAstChildren(int hashcode)
@@ -513,6 +526,7 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public bool Connect()
         {
+            if (_sessionLifetime != null) return ConnectSession();
             if (_connected.WaitOne(1))
             {
                 return false;
@@ -919,7 +933,10 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
                 using (var ps = PowerShell.Create())
                 {
                     ps.Runspace = _runspace;
-                    ps.AddScript($"[PowerShellProTools.IntelliSenseManager]::InvokeCommandWithResult('{command.Replace("'", "''")}')");
+                    if (_sessionScheduler != null)
+                        ps.AddScript("param($scheduler, $text) $scheduler.InvokeCommandWithResult($text)").AddArgument(_sessionScheduler).AddArgument(command);
+                    else
+                        ps.AddScript($"[PowerShellProTools.IntelliSenseManager]::InvokeCommandWithResult('{command.Replace("'", "''")}')");
                     var result = ps.Invoke<T>();
 
                     if (ps.HadErrors)
@@ -1026,7 +1043,10 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
                 using (var ps = PowerShell.Create())
                 {
                     ps.Runspace = _runspace;
-                    ps.AddScript($"[PowerShellProTools.IntelliSenseManager]::InvokeCommand('{command.Replace("'", "''")}')");
+                    if (_sessionScheduler != null)
+                        ps.AddScript("param($scheduler, $text) $scheduler.InvokeCommand($text)").AddArgument(_sessionScheduler).AddArgument(command);
+                    else
+                        ps.AddScript($"[PowerShellProTools.IntelliSenseManager]::InvokeCommand('{command.Replace("'", "''")}')");
                     var result = ps.Invoke();
 
                     if (ps.HadErrors)

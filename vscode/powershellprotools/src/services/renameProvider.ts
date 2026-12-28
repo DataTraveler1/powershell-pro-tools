@@ -7,14 +7,17 @@ export class PowerShellRenameProvider implements vscode.RenameProvider {
     public async provideRenameEdits(
         document: vscode.TextDocument, position: vscode.Position,
         newName: string, token: vscode.CancellationToken):
-        Promise<vscode.WorkspaceEdit> {
+        Promise<vscode.WorkspaceEdit | undefined> {
 
+        if (token.isCancellationRequested || document.isClosed) return undefined;
+        const version = document.version;
         const request = this.createRefactorRequest(position, document);
 
         const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
         const workspaceRoot = workspaceFolder ? workspaceFolder.uri.fsPath : path.dirname(document.uri.fsPath);
 
-        var result = await Container.PowerShellService.RenameSymbol(newName, workspaceRoot, request);
+        const result = await Container.PowerShellService.RenameSymbol(newName, workspaceRoot, request);
+        if (token.isCancellationRequested || document.isClosed || document.version !== version) return undefined;
 
         let we = new vscode.WorkspaceEdit();
 
@@ -28,7 +31,7 @@ export class PowerShellRenameProvider implements vscode.RenameProvider {
                     break;
             }
 
-            if (edit.Cursor) {
+            if (edit.Cursor && vscode.window.activeTextEditor?.document === document) {
                 var position = new vscode.Position(edit.Cursor.Line, edit.Cursor.Character);
                 vscode.window.activeTextEditor.selection = new vscode.Selection(position, position);
             }

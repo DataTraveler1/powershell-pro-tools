@@ -44,6 +44,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     @{
         report=$report; enabled=$Enabled; mode=$Mode; version=$env:PSEXT
         ambiguity=($Scenario -eq '-selection'); manual=($Scenario -eq '-manual')
+        pidProbe=($env:PID_PROBE -eq 'true')
         restart=$Restart.IsPresent; cycle=$Cycle.IsPresent
     } | ConvertTo-Json | Set-Content "$probe/case.json"
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -101,6 +102,14 @@ function Test-TerminalCase {
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
 $stable = $env:PSEXT -eq '2025.4.0'
+if ($env:PID_PROBE -eq 'true') {
+    if (!$stable) { throw 'PID observation targets the stable extension' }
+    Test-TerminalCase microsoft $true -Restart
+    Test-TerminalCase diagnostic $true -Restart
+    Test-TerminalCase diagnostic $false -Restart
+    if ($errorsSeen.Count) { throw ($errorsSeen -join ' / ') }
+    return
+}
 Test-TerminalCase microsoft $true -Restart -Cycle
 Test-TerminalCase microsoft $false -Restart -Cycle
 if ($stable) {

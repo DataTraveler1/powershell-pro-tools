@@ -50,6 +50,23 @@ async function mainPid(event) {
     if (matches.length !== 1 || !matches[0].pid) throw new Error('Ambiguous Microsoft terminal');
     return matches[0].pid;
 }
+async function inspectDebugCommand(moment, pid) {
+    if (!config.pidProbe) return;
+    const command = 'PowerShell.WaitForPsesActivationAndReturnProcessId';
+    const registered = (await vscode.commands.getCommands(true)).includes(command);
+    const started = Date.now();
+    const instant = {moment, pid, registered};
+    try {
+        const value = await bound(vscode.commands.executeCommand(command), 'debug command', 5000);
+        const commandPid = Number(value);
+        report('debug-command', {...instant, elapsed:Date.now()-started, commandPid, same:commandPid === pid});
+    } catch (error) {
+        report('debug-command', {...instant, elapsed:Date.now()-started,
+            outcome:error.message === 'Deadline: debug command' ? 'timeout' : 'rejected'});
+    }
+    // The command can remain pending until editor disposal. No synthetic PID file or debugger.
+    if (await mainPid('after-debug-command') !== pid) throw new Error('Terminal changed during PID inspection');
+}
 // Same reverse request as the single-terminal Node fixture, sent to the live editor.
 function reverse(pid) {
     return new Promise(resolve => {
@@ -162,6 +179,7 @@ async function run(context) {
     const version = await bound(api.getPowerShellVersionDetails(id), 'Microsoft version');
     report('ready', { version: version.version, api: Object.keys(api).sort() });
     const pid = await mainPid('before');
+    await inspectDebugCommand('before-activation', pid);
     let service;
     if (ppt && pid) {
         const activation = waiting || ppt.activate();
@@ -188,6 +206,7 @@ async function run(context) {
         await bound(api.waitUntilStarted(id), 'restarted Microsoft');
         await pause(1000);
         const next = await mainPid('session');
+        await inspectDebugCommand('before-reconnect', next);
         report('replaced', { changed: next !== pid, previous: await reverse(pid), current: await reverse(next) });
         if (next === pid) throw new Error('Restart did not replace the session');
         if (service) await inspect(service, next, 'reconnect', true);

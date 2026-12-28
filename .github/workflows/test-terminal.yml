@@ -15,8 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extension: ['2025.4.0', '2024.2.2', '2024.4.0', '2026.1.2']
+        extension: ${{ fromJSON(startsWith(github.event.head_commit.message, '[pid]') && '["2025.4.0"]' || '["2025.4.0","2024.2.2","2024.4.0","2026.1.2"]') }}
     env:
+      PID_PROBE: ${{ startsWith(github.event.head_commit.message, '[pid]') }}
       PRODUCT: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
       BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
       PSEXT: ${{ matrix.extension }}

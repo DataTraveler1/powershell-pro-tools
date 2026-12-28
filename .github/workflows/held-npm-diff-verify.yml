@@ -1,0 +1,38 @@
+name: Compare held VS Code dependency changes with the 38-PR product
+on:
+  push:
+    branches: [test/held-npm-diff-verify]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy runtime
+        shell: pwsh
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare npm graphs, generated files, editor behavior and advisories
+        shell: pwsh
+        run: ./.github/tests/held-npm/Compare.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: npm-checks
+          path: npm-checks/
+          retention-days: 14
+          if-no-files-found: error

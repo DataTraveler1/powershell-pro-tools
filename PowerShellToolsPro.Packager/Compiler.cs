@@ -917,6 +917,13 @@ namespace PowerShellToolsPro.Packager
                 return false;
             }
 
+            // Reference assembly folders are versioned as v4.7.2, not net472.
+            if (version.StartsWith("net4", StringComparison.OrdinalIgnoreCase) &&
+                (version.Length == 5 || version.Length == 6))
+            {
+                version = "4." + version[4] + (version.Length == 6 && version[5] != '0' ? "." + version[5] : "");
+            }
+
             if (!Version.TryParse(version, out Version targetVersion))
             {
                 return false;

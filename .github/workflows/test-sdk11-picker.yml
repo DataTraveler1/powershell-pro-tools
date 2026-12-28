@@ -1,0 +1,35 @@
+name: Verify Visual Studio PowerShell target selection
+on:
+  push:
+    branches: [test/sdk11-version-selection]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Reproduce missing PowerShell 7.7.1 and .NET 11 choices
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compare the original and combined packaging property model
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse 'HEAD^') -ne 'cb184179371ea9d60dafd63c28871a69f32aae9a') { throw 'Unexpected test parent' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/'
+          git diff --exit-code 73d0c4afcf90e1678c5dee981d6c74e97bb274f1 HEAD -- PowerShellTools.Shared/Project/PropertyPages/AdvancedPropertyPageViewModel.cs PowerShellTools.Shared/Options/AdvancedOptionsPane.cs
+          ./Build/vswhere.exe -latest -property installationVersion
+          ./.github/tests/Test-Sdk11Selection.ps1 -Product $PWD.Path -Report "$env:RUNNER_TEMP/versions.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sdk11-version-selection
+          path: ${{ runner.temp }}/versions.json
+          retention-days: 14
+          if-no-files-found: error

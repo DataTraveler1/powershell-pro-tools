@@ -19,6 +19,9 @@ jobs:
           - revision: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
             label: original
             fixed: 'no'
+          - revision: d31ca36a36499afc1dfbac40c30847a0765d64c3
+            label: candidate
+            fixed: 'yes'
     env:
       PRODUCT: ${{ matrix.revision }}
       PPT_FIXED: ${{ matrix.fixed }}
@@ -38,6 +41,18 @@ jobs:
         run: ./.github/tests/session-host/Prepare.ps1
       - name: Test real PowerShell session and pipes
         run: ./.github/tests/session-host/Run.ps1
+      - name: Run locked host regression tests
+        if: matrix.fixed == 'yes'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location "$env:RUNNER_TEMP/source"
+          $env:PSModuleAnalysisCachePath="$env:RUNNER_TEMP/host.cache"
+          $project='PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          dotnet build $project -c Release --no-restore --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
+          dotnet test $project -c Release --no-restore --no-build --logger "trx;LogFileName=host.trx" --results-directory "$env:RUNNER_TEMP/reports" --blame-hang-timeout 80s
+          $counts=([xml](Get-Content "$env:RUNNER_TEMP/reports/host.trx" -Raw)).TestRun.ResultSummary.Counters
+          if ($counts.total -ne 47 -or $counts.passed -ne 47) {throw 'Unexpected host suite'}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

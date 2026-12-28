@@ -88,7 +88,8 @@ async function run(context) {
     }
     const first=await start();
     const scalar=(await invoke(first.name,'ExecutePowerShell',['$PID'])).Data;
-    assert.equal(Number(scalar),pid);
+    if(fixed) assert.equal(scalar,null);
+    else assert.equal(Number(scalar),pid);
     const duplicate=await invoke(first.name,'Connect');
     report('duplicate',{duplicate});
     assert.equal(duplicate.Data,false);
@@ -112,3 +113,74 @@ exports.activate=function(context) {
     run(context).then(()=>report('done'),err=>report('failure',{message:String(err.stack||err).slice(0,1400)}))
         .finally(()=>void vscode.commands.executeCommand('workbench.action.quit'));
 };
+
+async function checkSession(first,start,owner,reverse) {
+    const request=(item,ch=unique(),pid=owner.pid)=>invoke(item.name,'ConfirmSession',[pid,ch]);
+    async function reject(item,label,challenge,pid) {
+        const before=Date.now();
+        const r=await request(item,challenge,pid);
+        assert.ok(r.Error&&!r.Data,label);
+        report(label,{ms:Date.now()-before,message:r.Error.split('\n').slice(0,2)});
+        assert.ok(Date.now()-before < 9000);
+    }
+    await reject(first,'missing-reverse');
+    let mode='wrong';
+    const calls=[];
+    const server=net.createServer(socket=>{
+        let text='';
+        socket.on('error',()=>{});
+        socket.on('data',b=>{
+            text+=b.toString('utf8');
+            if(!text.endsWith('!PS'))return;
+            const msg=JSON.parse(text.slice(0,-3));
+            calls.push(msg);
+            if(mode==='hang')return;
+            socket.end(mode==='right'?msg.args.Challenge:unique());
+        });
+    });
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(endpoint(reverse),resolve));
+    await reject(first,'wrong-pid',unique(),owner.pid+1);
+    await reject(first,'malformed-challenge','abc');
+    assert.equal(calls.length,0);
+    await reject(first,'wrong-response');
+    mode='hang';
+    await reject(first,'missing-response');
+    mode='right';
+    async function check(item,label) {
+        const ch=unique(), r=await request(item,ch);
+        const expected={Protocol:1,ProcessId:owner.pid,RunspaceId:owner.id,RunspaceInstanceId:owner.instance,Challenge:ch};
+        assert.ok(!r.Error,r.Error);
+        assert.deepEqual(r.Data,expected);
+        assert.deepEqual(calls.at(-1),{type:'SessionProbe',args:expected});
+        const scalar=(await invoke(item.name,'ExecutePowerShell',['$PID'])).Data;
+        assert.equal(Number(scalar),owner.pid);
+        const large=(await invoke(item.name,'ExecutePowerShell',["'x' * 524288"])).Data;
+        assert.equal(large.length,524288);
+        report(label,{id:owner.id,pid:owner.pid,large:large.length});
+    }
+    async function closed(item) {
+        await sleep(350);
+        assert.equal(item.logger.destroyed,true);
+        await assert.rejects(open(item.name,220));
+        await assert.rejects(open(item.name+'_log',220));
+    }
+    await check(first,'connected');
+    await check(first,'reconfirmed');
+    const next=await start();
+    await closed(first);
+    await check(next,'replaced');
+    next.logger.destroy();
+    await closed(next);
+    report('retired-on-logger-disconnect');
+    const last=await start();
+    await check(last,'restarted');
+    assert.equal((await invoke(last.name,'RetireSession')).Data,true);
+    await closed(last);
+    report('retired-on-request');
+    server.close();
+    const legacy=await start(true);
+    const client=await open(legacy.name);
+    client.end('exit\r\n');
+    legacy.logger.destroy();
+    report('legacy-client');
+}

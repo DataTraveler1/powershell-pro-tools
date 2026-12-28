@@ -38,8 +38,8 @@ $report = foreach ($mode in 'button','keyboard') {
                 retry=$button.Enabled; title=$window.Text;
                 scriptsPreserved=([IO.File]::ReadAllText($designer) -ceq $first -and [IO.File]::ReadAllText($code) -ceq '$Form1.ShowDialog()');
                 resourcesPreserved=([IO.File]::ReadAllText($resources) -ceq '@{}') }
-            $closing = New-Object Windows.Forms.FormClosingEventArgs ([Windows.Forms.CloseReason]::UserClosing),$false
-            $window.GetType().GetMethod('OnFormClosing',$flags).Invoke($window,@($closing))
+            $closing = [Windows.Forms.FormClosingEventArgs]::new([Windows.Forms.CloseReason]::UserClosing,$false)
+            $window.GetType().GetMethod('OnFormClosing',$flags).Invoke($window,@($closing.PSObject.BaseObject))
             $data.closeCancelled = $closing.Cancel
             Write-Host ($data | ConvertTo-Json -Compress)
             if ($message -notmatch 'Failed to save' -or !$data.resourcesPreserved) {throw "Expected controlled failure $message"}

@@ -1,0 +1,9 @@
+<Project>
+  <Target Name="ObserveGeneratedBuild" BeforeTargets="GenerateSingleFileBundle" Condition="'$(MSBuildProjectName)' == 'Probe' And '$(PPT_CAPTURE)' != ''">
+    <MakeDir Directories="$(PPT_CAPTURE)" />
+    <Copy SourceFiles="$(MSBuildProjectFullPath);$(ProjectAssetsFile)" DestinationFolder="$(PPT_CAPTURE)" />
+    <WriteLinesToFile File="$(PPT_CAPTURE)/publish.txt" Lines="@(ResolvedFileToPublish->'%(RelativePath)|%(Identity)');@(FilesToBundle->'%(RelativePath)|%(Identity)');@(_FilesToBundle->'%(RelativePath)|%(Identity)')" Overwrite="true" />
+    <WriteLinesToFile File="$(PPT_CAPTURE)/publish-mode.txt" Lines="$(TargetFramework)|$(RuntimeIdentifier)|$(IncludeAllContentForSelfExtract)|$(IncludeNativeLibrariesForSelfExtract)|$(PublishSingleFile)" Overwrite="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/Modules.zip" DestinationFolder="$(PPT_CAPTURE)" Condition="Exists('$(MSBuildProjectDirectory)/Modules.zip')" />
+  </Target>
+</Project>

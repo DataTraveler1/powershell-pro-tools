@@ -1,0 +1,103 @@
+name: Compare generated application dependencies and runtime inventories
+on:
+  push:
+    branches: [test/tools07-generated]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+jobs:
+  packages:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Test Merge-Script on ${{ matrix.variant }}
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: sdk-graph
+            source: '3ca52c1e05b87138cdfaa7b6036c57fda9abf56d'
+            fixed: 'yes'
+            net10fix: 'yes'
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      DOTNET_NOLOGO: '1'
+      SIGNING_CODE: 'false'
+      CHECKOUT: ${{ matrix.source }}
+      VARIANT: ${{ matrix.variant }}
+      FIXED: ${{ matrix.fixed }}
+      NET10FIX: ${{ matrix.net10fix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify source and available toolchains
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:CHECKOUT HEAD -- . ':!.github/tests/generated/' ':!.github/workflows/test-generated.yml'
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:CHECKOUT
+          $env:ImageVersion
+          ./Build/vswhere.exe -latest -property installationVersion
+          ./Build/vswhere.exe -latest -property productPath
+          dotnet --list-sdks
+          if (!(dotnet --list-sdks | Select-String '^11\.0\.101 ')) {
+              'INSTALL_SDK=yes' >> $env:GITHUB_ENV
+          }
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        if: env.INSTALL_SDK == 'yes'
+        with:
+          dotnet-version: 11.0.101
+      - name: Pin SDK and verify PowerShell 7.7.1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location $env:RUNNER_TEMP
+          '{"sdk":{"version":"11.0.101","rollForward":"disable"}}' | Set-Content global.json
+          if ((dotnet --version) -ne '11.0.101') { throw 'Incorrect SDK' }
+          dotnet --info
+          $versions = Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/microsoft.powershell.sdk/index.json'
+          foreach ($ver in '7.5.0','7.6.7','7.6.11','7.7.1') {
+              if ($ver -notin $versions.versions) { throw "Missing Microsoft.PowerShell.SDK $ver" }
+              "NuGet lists Microsoft.PowerShell.SDK $ver"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.1-win-x64.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip' -OutFile $zip -MaximumRetryCount 2
+          $sha = (Get-FileHash -LiteralPath $zip).Hash
+          if ($sha -ne '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48') { throw "Unexpected PowerShell ZIP $sha" }
+          "PowerShell 7.7.1 x64 verified $sha"
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$env:RUNNER_TEMP/pwsh771")
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -Version
+      - name: Locked restore and unsigned cmdlet build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/product/PowerShellToolsPro.Cmdlets"
+          if ((git rev-parse HEAD) -ne $env:CHECKOUT -or (git status --porcelain) -or (dotnet --version) -ne '11.0.101') { throw 'Unexpected product or SDK' }
+          dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+          dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/module"
+          git diff --exit-code HEAD
+      - name: Exercise generated Windows executables and verify runtime versions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -File ./.github/tests/generated/Compare.ps1
+      - name: Preserve reports and generated XML for failed builds
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sdk11-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/sdk11-results/
+            !${{ runner.temp }}/sdk11-results/**/Modules.zip
+          if-no-files-found: error
+          retention-days: 14

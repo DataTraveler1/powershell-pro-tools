@@ -61,6 +61,7 @@ Start-Sleep -Seconds 6
         ambiguity=($Scenario -eq '-selection'); manual=($Scenario -eq '-manual')
         debug=($Scenario -eq '-debug')
         candidate=($env:PRODUCT -ne $env:CONTROL); scenario=$Scenario
+        track=$env:TRACK
         restart=$Restart.IsPresent; cycle=$Cycle.IsPresent
     } | ConvertTo-Json | Set-Content "$probe/case.json"
     $arguments = @('--new-window','--disable-gpu','--disable-workspace-trust','--skip-welcome','--skip-release-notes',
@@ -130,7 +131,7 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-if ($env:TRACK -in 'polling','control') {
+if ($env:TRACK -in 'polling','control','foreground') {
     Test-TerminalCase observed $true -Scenario '-long'
 } elseif ($env:TRACK -eq 'startup') {
     Test-TerminalCase observed $true

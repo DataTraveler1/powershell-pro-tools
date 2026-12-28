@@ -1,4 +1,4 @@
-name: Observe default VS Code polling during a long worker request
+name: Verify the session survives polling and a concurrent read timeout
 on:
   push:
     branches: [test/tools07-identity-long]
@@ -18,8 +18,9 @@ jobs:
         include:
           - { extension: '2025.4.0', track: polling, keep: true, shard: 1 }
           - { extension: '2025.4.0', track: control, keep: true, shard: 1 }
+          - { extension: '2025.4.0', track: foreground, keep: true, shard: 1 }
     env:
-      PRODUCT: 8ddceac3414d1d61188e1c6af86fd3a785ccd661
+      PRODUCT: beb06396738a5caf4a32b761c8bad4c50568c3b1
       TRACK: ${{ matrix.track }}
       KEEP: ${{ matrix.keep }}
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a

@@ -360,10 +360,12 @@ async function longRequest(ppt,pid) {
     const settings=vscode.workspace.getConfiguration('poshProTools');
     const polling=settings.get('statusBar.performanceVisibility');
     const interval=settings.get('statusBar.performanceRefreshInterval');
+    const foreground=config.track==='foreground';
     const script='Start-Sleep -Seconds 55; "completed"';
     const request=transport.request.bind(transport);
     const start=Date.now();
-    let polls=0, confirms=0, started=0;
+    let polls=0, confirms=0, started=0, activePolls=0, idlePollMs;
+    let commandEndedAt, commands=0, reads=0, thrown=0, readMs, readFailure;
     let completed=false, outcome='pending';
     function trace(event,details={}) {
         report(event,{elapsed:Date.now()-start,status:service.status,generation:service.sessionId,
@@ -376,18 +378,22 @@ async function longRequest(ppt,pid) {
         if (/session changed/i.test(error?.message)) return 'replaced';
         return 'other';
     }
-    trace('test',{polling,interval});
+    trace('test',{polling,interval,foreground});
+    check(polling===(config.track!=='control') && interval===5,'observed expected polling settings');
     // Only the harmless worker request gets the long-running operation's deadline.
     // The actual service timer, performance query, challenge and retirement run unchanged.
     transport.request=async function(method,args,timeout=30000) {
         const id=++started;
         const when=Date.now();
-        if (method==='ExecutePowerShell' && args[0]===script) timeout=600000;
-        if (method==='GetPerformance') polls++;
+        if (method==='ExecutePowerShell' && args[0]===script) { commands++; timeout=600000; }
+        if (method==='GetPerformance') { polls++; if (!commandEndedAt) activePolls++; }
         if (method==='ConfirmSession') confirms++;
+        if (method==='GetPowerShellProcessPath') reads++;
         trace('begin',{id,method,timeout});
         try {
             const reply=await request(method,args,timeout);
+            if (method==='GetPerformance' && commandEndedAt && when>=commandEndedAt &&
+                idlePollMs===undefined && !reply.Error && reply.Data!=null) idlePollMs=Date.now()-commandEndedAt;
             trace('reply',{id,method,elapsedRequest:Date.now()-when,error:!!reply.Error});
             return reply;
         } catch(error) {
@@ -397,18 +403,40 @@ async function longRequest(ppt,pid) {
     };
     const dispose=transport.dispose.bind(transport);
     transport.dispose=function() { trace('retiring'); return dispose(); };
+    async function competingRead() {
+        if (!foreground) return;
+        await pause(1000);
+        const then=Date.now();
+        try { await service.GetPowerShellProcessPath(); }
+        catch(error) { thrown++; readFailure=failure(error); }
+        readMs=Date.now()-then;
+        trace('foreground',{thrown,readFailure,readMs});
+    }
+    const read=competingRead();
     try {
         const result=await bound(service.invokeMethod('ExecutePowerShell',[script],false),'long command',70000);
         completed=!result.Error && result.Data==='completed';
         outcome=completed?'completed':'error';
     } catch(error) { outcome=failure(error); }
+    commandEndedAt=Date.now();
     trace('command',{completed,outcome});
-    await pause(Math.max(1500,58000-(Date.now()-start)));
+    await bound(read,'competing read',38000);
+    if (polling) {
+        while (idlePollMs===undefined && Date.now()-commandEndedAt<10000) await pause(100);
+    } else { await pause(1500); }
     const same=vscode.window.terminals.includes(terminal)&&await terminal.processId===pid;
     const reverseState=await reverse(pid);
-    trace('summary',{same,polling,polls,confirms,retired:generation!==service.sessionId,completed,outcome,reverseState});
+    trace('summary',{same,polling,polls,activePolls,idlePollMs,reads,thrown,commands,confirms,
+        retired:generation!==service.sessionId,completed,outcome,reverseState});
     check(same,'original PowerShell terminal stayed open');
-    check(polling ? polls>0 : polls===0 && confirms===0 && completed && reverseState==='ok','control and polling settings');
+    check(completed && commands===1 && commandEndedAt-start>=54000,'single uninterrupted worker request');
+    check(activePolls===0 && (polling?idlePollMs<=10000:polls===0),'idle performance polling resumed');
+    check(confirms===0 && generation===service.sessionId && service.transport===transport && !transport.closed &&
+        service.status===2 && service.processId===pid && reverseState==='ok','no retry or session loss');
+    if (foreground) {
+        check(reads===1 && thrown===1 && ['timeout','ETIMEDOUT'].includes(readFailure) &&
+            readMs>=25000 && readMs<41000,'single foreground read timed out without replay');
+    }
 }
 async function run(context) {
     if (config.candidate) registerProof(context);

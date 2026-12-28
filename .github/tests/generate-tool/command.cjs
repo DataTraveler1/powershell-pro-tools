@@ -87,6 +87,7 @@ async function check(name) {
     const before = existing.map(p => fs.readFileSync(p));
     if (name === 'blocked') fs.writeFileSync(path.join(dir,'bin'), 'blocked output fixture');
     editor.window.activeTextEditor = {document: {fileName: input}};
+    editor.workspace.textDocuments = [editor.window.activeTextEditor.document];
     current = {name, warnings: [], calls: [], messages: [], errors: [], offered: false};
     results.push(current);
     await commands[name === 'form' ? 'powershell.generateWinForm' : 'powershell.generateTool']();
@@ -113,15 +114,22 @@ async function check(name) {
         current.overwritten = true;
     }
     assert.equal(current.calls[0].method, 'GenerateWinForm');
-    assert.deepEqual(current.calls[0].args, [input, logic, name !== 'form']);
+    const staged = current.calls[0].args[1];
+    assert.equal(path.dirname(path.dirname(staged)), dir);
+    assert.equal(path.basename(staged),path.basename(logic));
+    assert.deepEqual(current.calls[0].args, [input, staged, name !== 'form']);
     assert.equal(current.calls.length, 1);
-    if (name.startsWith('legacy') || name === 'blocked') {
-        assert.equal(current.calls[0].error, name === 'blocked');
+    if (name.startsWith('legacy')) {
+        assert.equal(current.calls[0].error, false);
         assert.equal(current.stale, name !== 'legacy-clean');
         assert(!current.offered && current.messages.length === 0 && current.errors.length === 1);
         return;
     }
     assert(current.form);
+    if (name === 'blocked') assert.equal(fs.readFileSync(path.join(dir,'bin'),'utf8'),'blocked output fixture');
+    const text = fs.readFileSync(logic,'utf8');
+    assert(text.includes(input) && text.includes('$PSScriptRoot\\'+path.basename(designer)) && !text.includes(path.dirname(staged)));
+    assert(!fs.existsSync(path.dirname(staged)));
     assert.equal(current.calls[0].error, false);
     if (name === 'form') {
         assert.equal(current.opened, logic);
@@ -182,6 +190,7 @@ async function recover(name) {
 async function main() {
     for (const name of ['uppercase','twice','source-dirty','logic-dirty','change','late']) await recover(name);
     for (const name of ['form','decline-logic','decline-designer','decline-exe','decline-all','clean','stale','repeated','blocked','legacy-clean','legacy-stale']) await check(name);
+    await require('./recovery.cjs')({editor,commands,results,root,select:item => current = item});
 }
 const deadline = setTimeout(() => { console.error('Pipe timeout'); process.exit(2); }, 240000);
 main().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => {

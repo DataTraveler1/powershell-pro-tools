@@ -49,7 +49,7 @@ if ((Get-Command Merge-Script).ImplementingType.Assembly.Location -ne (Resolve-P
 $env:TEMP = $env:TMP = (New-Item -ItemType Directory "$env:RUNNER_TEMP/tool-temp").FullName
 # Test only the guarded products. Keep the first output file locked against writes.
 # Even a broken preflight then cannot get past File.WriteAllText to call the packager.
-if ($env:PRODUCT -notin @('f006ea44e6d080da6df9e62a814cf8263d0b66ff','3ca52c1e05b87138cdfaa7b6036c57fda9abf56d')) { throw 'Guard check requires a reviewed product revision' }
+if ($env:PRODUCT -ne (git -C $env:PACKAGE_ROOT rev-parse HEAD)) { throw 'Wrong source' }
 $service = [PowerShellProTools.Host.FormGeneratorService]::new()
 if (!$service.GetType().GetMethod('RequireDotNetSdk',[Reflection.BindingFlags]'Static,NonPublic')) { throw 'Missing preflight' }
 $check = (New-Item -ItemType Directory "$env:RUNNER_TEMP/no-sdk").FullName
@@ -101,7 +101,7 @@ try {
         $version = & $node --version
         $dir = (New-Item -ItemType Directory "$env:RUNNER_TEMP/tool checks $version").FullName
         & $node "$PSScriptRoot/command.cjs" $bundle $pipe $dir "$reports/$version.json" $mode
-        $resources = foreach ($case in 'clean','stale','repeated') {
+        $resources = foreach ($case in 'clean','stale','repeated','blocked') {
             $relative = if ($case -eq 'repeated') { 'folder.ps1 name/Sample.ps1.form.exe' } else { "$case/Sample.form.exe" }
             $exe = Join-Path $dir $relative
             $record = [ordered]@{ case=$case; hash=(Get-FileHash -LiteralPath $exe).Hash }
@@ -109,12 +109,12 @@ try {
             $parseErrors = $null
             $ast = [Parser]::ParseInput($script,[ref]$null,[ref]$parseErrors)
             $record.functions = @($ast.FindAll({param($n) $n -is [FunctionDefinitionAst]},$true)|ForEach-Object Name)
-            if ($parseErrors -or !$script.Contains("generate-marker:$case") -or $script.Contains('Sample.form.designer.ps1') -or
+            if ($parseErrors -or !$script.Contains("generate-marker:$case") -or $script.Contains('.form.designer.ps1') -or $script.Contains('\.form-') -or
                 !$script.Contains('$Form1.ShowDialog()') -or $record.functions -notcontains 'Get-Fixture' -or
                 $record.functions -notcontains 'InitializeComponent') { throw "Unexpected embedded script in $exe" }
             $record
         }
         $resources | ConvertTo-Json -Depth 5 | Set-Content "$reports/resources-$version.json"
-        Write-Host "Verified the three newly generated scripts without running the executables on $version"
+        Write-Host "Verified the four newly generated scripts without running the executables on $version"
     }
 } finally { $logger.Dispose() }

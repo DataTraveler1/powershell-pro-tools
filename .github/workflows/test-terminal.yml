@@ -18,7 +18,7 @@ jobs:
         extension: ['2025.4.0']
     env:
       PRODUCT: f0a9b110aefdd46f0274749735b9cf4b868d6cc4
-      TRACK: smoke
+      TRACK: startup
       CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
       PSEXT: ${{ matrix.extension }}
       EDITOR: '1.151.1'

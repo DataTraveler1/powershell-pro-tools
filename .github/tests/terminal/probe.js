@@ -116,8 +116,9 @@ async function verifyResolver(ms, id, pid, moment) {
     report('resolver', {moment,same,current});
     return same && current;
 }
-async function checkDebugger(api, ms, id, pid, temporary) {
+async function checkDebugger(api, ms, id, pid, temporary, ppt) {
     const [folder] = vscode.workspace.workspaceFolders;
+    const details=await api.getPowerShellVersionDetails(id);
     const file = path.join(folder.uri.fsPath, 'debug.id');
     if (fs.existsSync(file)) fs.unlinkSync(file);
     const label = temporary ? 'temporary' : 'main';
@@ -140,8 +141,9 @@ async function checkDebugger(api, ms, id, pid, temporary) {
         const matched = !!session && session.id === active?.id;
         const exposesPid = !!Number(active?.configuration?.processId);
         report('debug-role',{temporary,found,matched,exposesPid,main:observed === pid});
-        await observeOptions(api, ms, await api.getPowerShellVersionDetails(id), label);
-        const selected = await verifyResolver(ms,id,pid,label);
+        await observeOptions(api, ms, details, label);
+        const selected = ppt ? session(ppt).session?.pid === pid && session(ppt).status === 2 : await verifyResolver(ms,id,pid,label);
+        if (ppt) await checkReverse(pid);
         for (let attempt=0;attempt<160 && !finished;attempt++) await pause(125);
         report('debug-end',{temporary,finished,selected});
         return found && (observed === pid) !== temporary && selected && finished;
@@ -219,12 +221,15 @@ async function confirm(ppt,pid,stage,generation,prior) {
     // Passively observe the session before any forward request could trigger reconnection.
     try {
         if (observed) {
-            await until(()=>service.status === 2 && service.session?.pid === pid,'automatic recovery',45000);
+            await until(()=>{
+                if (service.status === 1) throw new Error('Failed startup');
+                return service.status === 2 && service.session?.pid === pid;
+            },'automatic recovery',45000);
         } else {
             await until(async()=>await reverse(pid) === 'ok','original bundle listener',45000);
         }
     } catch (error) {
-        report('not-ready',{stage,status:service?.status,paired:service?.session?.pid === pid,
+        report('not-ready',{stage,status:service?.status,paired:service?.session?.pid === pid,last:service?.probeLast,
             runspace:!!service?.transport?.runspace,workspaceAdds:service?.countAddWorkspaceFolder || 0});
         throw error;
     }
@@ -245,7 +250,7 @@ async function confirm(ppt,pid,stage,generation,prior) {
         check(service.countAddWorkspaceFolder === generation,'exact workspace replay count');
         const confirmations=transport.countConfirm;
         check(confirmations >= 1,'session challenge received');
-        await bound(service.Reconnect(),'revalidate ready session',15000);
+        await bound(Promise.all([service.Reconnect(),service.Reconnect()]),'revalidate ready session',15000);
         check(transport.countConfirm === confirmations+1,'fresh challenge on revalidation');
         check(service.status === 2 && service.pipeName === name && service.transport === transport &&
             service.transport.runspace === runspace && service.session.pid === pid,'idempotent reconfirmation');
@@ -351,9 +356,17 @@ async function run(context) {
     const version = await bound(api.getPowerShellVersionDetails(id), 'Microsoft version');
     report('ready', { version: version.version, api: Object.keys(api).sort() });
     const pid = await mainPid('before');
+    const ordinary = vscode.window.terminals.find(t=>kind(t) === 'control');
+    const ordinaryPid = ordinary && await ordinary.processId;
+    if (config.candidate && (phase === 'cold' || enabled)) {
+        check(!!ordinaryPid,'ordinary terminal present');
+        const controlFile = path.join(__dirname,'ordinary-'+vscode.workspace.workspaceFolders[0].name);
+        if (phase === 'cold') fs.writeFileSync(controlFile,String(ordinaryPid));
+        else if (phase !== 'relaunch') check(ordinaryPid === Number(fs.readFileSync(controlFile,'utf8')),'ordinary terminal retained');
+    }
     await observeOptions(api, ms, version, 'before');
     let initial;
-    if (config.debug) initial = await verifyResolver(ms,id,pid,'initial');
+    if (config.debug && !ppt) initial = await verifyResolver(ms,id,pid,'initial');
     let prior;
     if (ppt && pid) {
         if (bystander) await bystander.duplicate();
@@ -375,6 +388,19 @@ async function run(context) {
         }
     }
     if (bystander) await bystander.verify(ppt);
+    if (config.debug && ppt) {
+        check(await checkDebugger(api,ms,id,pid,false,ppt),'main debugger');
+        check(await checkDebugger(api,ms,id,pid,true,ppt),'temporary debugger');
+        await checkReverse(pid);
+    }
+    if (config.scenario === '-logger') {
+        const current=session(ppt);
+        prior.transport.logger.destroy();
+        await until(()=>current.transport !== prior.transport,'logger loss noticed',5000);
+        const next=await confirm(ppt,pid,'same-process',2);
+        check(next.name !== prior.name && next.transport.runspace === prior.transport.runspace,'logger loss reattached to same runspace');
+        report('reattached',{samePid:true,sameRunspace:true});
+    }
     if (config.scenario === '-windows') {
         if (vscode.workspace.workspaceFolders[0].name === 'second') return checkCompanion(ppt,pid,prior);
         await openCompanion();
@@ -398,13 +424,17 @@ async function run(context) {
             }
         } else report('replaced',{changed:true,previous:await reverse(pid),current:await reverse(next)});
         await observeOptions(api, ms, await api.getPowerShellVersionDetails(id), 'replacement');
-        if (config.debug) {
+        if (config.debug && !ppt) {
             const paired = await verifyResolver(ms,id,next,'replacement');
             const main = await checkDebugger(api,ms,id,next,false);
             const temporary = await checkDebugger(api,ms,id,next,true);
             const duplicate = await checkDuplicate(ms,id,next);
             if (!initial || !paired || !main || !temporary || !duplicate) throw new Error('Debugger role mismatch');
         }
+    }
+    if (config.candidate && ordinary) {
+        check(vscode.window.terminals.includes(ordinary) && await ordinary.processId === ordinaryPid,'ordinary terminal untouched');
+        report('preserved',{ordinary:true});
     }
     if (config.cycle && phase !== 'relaunch') {
         const [next, command] = {

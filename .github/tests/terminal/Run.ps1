@@ -46,7 +46,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     }
     Copy-Item "$PSScriptRoot/probe.js" $probe
     if ($Scenario -eq '-debug') {
-        Copy-Item "$root/resolver.js" $probe
+        if ($env:RESOLVER) { Copy-Item "$root/resolver.js" $probe }
         @'
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'debug.id'), [string]$PID)
 Start-Sleep -Seconds 6
@@ -107,6 +107,7 @@ Start-Sleep -Seconds 6
         $phases = if ($Cycle) { 4 } elseif ($Scenario -eq '-windows') { 2 } else { 1 }
         if ($Scenario -eq '-windows' -and 'peer-ok' -notin $events.event) { throw 'Missing second window confirmation' }
         $restarts = if (!$Restart) { 0 } elseif ($Cycle) { 2 } else { 1 }
+        if ($Scenario -eq '-logger') { $phases++ }
         if (@($events | Where-Object event -eq ready-check).Count -ne ($phases+$restarts)) { throw 'Missing readiness confirmation' }
         if (@($events | Where-Object event -eq recovered).Count -ne $restarts) { throw 'Missing replacement confirmation' }
         $transitions = $restarts + $(if ($Cycle) { 3 } else { 0 })
@@ -129,18 +130,28 @@ function Test-TerminalCase {
     try { Invoke-TerminalCase @PSBoundParameters }
     catch { $errorsSeen.Add("$Mode-$Enabled $_"); Write-Warning "$Mode-$Enabled $_" }
 }
-if ($env:TRACK -eq 'smoke') {
+if ($env:TRACK -eq 'startup') {
+    Test-TerminalCase observed $true
+} elseif ($env:TRACK -eq 'smoke') {
     Test-TerminalCase observed $true -Restart -Cycle
     Test-TerminalCase observed $false -Restart
     Test-TerminalCase exact $true -Restart
 } elseif ($env:TRACK -eq 'focus') {
     Test-TerminalCase observed $true -Scenario '-retry'
     Test-TerminalCase observed $true -Scenario '-selection'
+    Test-TerminalCase observed $true -Scenario '-logger'
+    Test-TerminalCase observed $true -Scenario '-debug'
     Test-TerminalCase observed $true -Restart -Scenario '-windows'
     Test-TerminalCase observed $true -Restart -Scenario '-manual'
     Test-TerminalCase observed $true -Restart -Scenario '-hidden'
     Test-TerminalCase exact $false -Restart -Override
     Test-TerminalCase exact $true -Restart -Override
+} elseif ($env:TRACK -eq 'preview') {
+    Test-TerminalCase observed $true -Restart -Cycle
+    Test-TerminalCase observed $false -Restart -Cycle
+    Test-TerminalCase observed $true -Scenario '-selection'
+    Test-TerminalCase observed $true -Scenario '-debug'
+    Test-TerminalCase exact $true -Restart
 } elseif ($env:TRACK -eq 'repeat') {
     foreach ($index in 1,2) {
         Test-TerminalCase observed ($env:KEEP -eq 'true') -Restart -Cycle -Scenario "-round$index"

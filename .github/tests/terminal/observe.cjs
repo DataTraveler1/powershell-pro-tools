@@ -14,12 +14,22 @@ esbuild.build({
                 let contents=fs.readFileSync(args.path,'utf8');
                 if (path.basename(args.path) === 'extension.ts') {
                     if (!contents.includes('Container.initialize(context, service)')) throw new Error('Check service observer');
-                    contents += '\nexport function fixtureService() { return Container.PowerShellService; }\n';
+                    // Extension.exports is the activation result, not the CommonJS module.
+                    const activate='export async function activate(';
+                    if (!contents.includes(activate)) throw new Error('Check activation observer');
+                    contents=contents.replace(activate,'async function activateProduct(');
+                    contents += '\nexport async function activate(context) { await activateProduct(context); return {fixtureService:()=>Container.PowerShellService}; }\n';
                 } else if (path.basename(args.path) === 'sessionTransport.ts') {
                     const anchor='async confirm(pid: number) {';
                     if (!contents.includes(anchor)) throw new Error('Check challenge observer');
                     contents=contents.replace(anchor,anchor+'\nthis.countConfirm = (this.countConfirm || 0) + 1;');
+                    const connect='const result = await this.request("Connect", [], 30000);';
+                    if (contents.includes(connect)) contents=contents.replace(connect,connect+
+                        '\nthis.probeHandshake = {connect:result.Data === true, error:!!result.Error, module:/import|manifest/i.test(result.Error), runspace:/runspace/i.test(result.Error), scheduler:/scheduler/i.test(result.Error)};');
                 } else {
+                    const retired='const transport = this.transport;\n        this.transport = undefined;';
+                    contents=contents.replace(/\r\n/g,'\n').replace(retired,
+                        'const transport = this.transport;\nif (transport) this.probeLast = {boot:transport.probeHandshake, challenges:transport.countConfirm || 0};\nthis.transport = undefined;');
                     for (const name of ['AddWorkspaceFolder','AnalyzeWorkspaceFiles']) {
                         const declaration = new RegExp('async ' + name + '\\([^\\n]+?\\{','g');
                         if ((contents.match(declaration) || []).length !== 1) throw new Error('Check workspace observer');

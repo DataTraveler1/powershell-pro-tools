@@ -1,0 +1,36 @@
+name: Observe PowerShell command targeting
+on:
+  push:
+    branches: [test/tools07-identity-dispatch]
+permissions:
+  contents: read
+jobs:
+  identity:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 9
+    env:
+      PRODUCT: f0a9b110aefdd46f0274749735b9cf4b868d6cc4
+      SIGNING_CODE: 'false'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Exercise duplicate terminal names using recording doubles
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/workflows/test-identity-dispatch.yml' ':!.github/tests/identity-dispatch/'
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:PRODUCT
+          Set-Location "$env:RUNNER_TEMP/product/vscode/powershellprotools"
+          if ((git rev-parse HEAD) -ne $env:PRODUCT) { throw 'Unexpected product' }
+          npm ci --no-audit --no-fund
+          npm run compile
+          node "$env:GITHUB_WORKSPACE/.github/tests/identity-dispatch/check.cjs"

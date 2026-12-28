@@ -35,7 +35,8 @@ export class PerformanceService {
         const refreshInterval = settings.statusBar.performanceRefreshInterval * 1000;
 
         const interval = setInterval(async () => {
-            if (Container.PowerShellService.status !== SessionStatus.Connected) {
+            // Skip samples while a command or the previous poll owns the session.
+            if (Container.PowerShellService.status !== SessionStatus.Connected || Container.PowerShellService.busy) {
                 return;
             }
 

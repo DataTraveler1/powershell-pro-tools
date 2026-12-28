@@ -28,6 +28,7 @@ export class PowerShellService {
     private ready: () => void;
     private attempt: Promise<void>;
     private generation = 0;
+    private inFlight = 0;
     private disposed = false;
     private readonly debuggers = new Set<string>();
     private deferred = false;
@@ -35,6 +36,7 @@ export class PowerShellService {
 
     get pipeName() { return this.transport?.name; }
     get sessionId() { return this.generation; }
+    get busy() { return this.inFlight > 0 || !!this.attempt; }
     get processId() {
         return this.status === SessionStatus.Connected && isCurrentPowerShellSession(this.session)
             ? this.session.pid : undefined;
@@ -172,6 +174,7 @@ export class PowerShellService {
 
     private retire() {
         ++this.generation;
+        this.inFlight = 0;
         this.attempt = undefined;
         const transport = this.transport;
         this.transport = undefined;
@@ -286,6 +289,7 @@ export class PowerShellService {
             if (transport && this.status === SessionStatus.Connected) this.connectionLost(transport.reverse);
             throw new Error("PowerShell Pro Tools is not connected.");
         }
+        ++this.inFlight;
         try {
             const timeout = method === "GenerateWinForm" || method === "InstallModule" ? 600000 : 30000;
             const result = await transport.request(method, args, timeout);
@@ -294,10 +298,14 @@ export class PowerShellService {
         } catch (error) {
             // Delivery may already have happened. Revalidate the session for future
             // operations without replaying this request, especially a file write.
-            if (recover && this.transport === transport && !this.attempt) {
+            // The host dispatches one request at a time. A short request can time
+            // out behind a longer one. Probing the same busy pipe could cancel both.
+            if (recover && this.transport === transport && this.inFlight === 1 && !this.attempt) {
                 this.Reconnect().catch(reason => Container.Log("Session check failed. " + reason));
             }
             throw error;
+        } finally {
+            if (this.transport === transport) --this.inFlight;
         }
     }
 
@@ -668,7 +676,7 @@ export class PowerShellService {
     }
 
     async GetPerformance(): Promise<Performance> {
-        var result = await this.invokeMethod("GetPerformance", []);
+        var result = await this.invokeMethod("GetPerformance", [], false);
         return result.Data;
     }
 

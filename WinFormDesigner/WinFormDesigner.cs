@@ -31,16 +31,21 @@ namespace WinFormDesigner
 
             InitializeComponent();
 
-            btnSave.Click += (sender, args) =>
-            {
-                if (!dirty) return;
+            btnSave.Click += (sender, args) => SaveChanges();
+        }
 
-                mainForm.Save();
-                dirty = false;
-                Text = "Windows Form Designer";
-                btnSave.Enabled = false;
-            };
+        private void SaveChanges()
+        {
+            if (!dirty || !mainForm.TrySave()) return;
+            dirty = false;
+            Text = "Windows Form Designer";
+            btnSave.Enabled = false;
+        }
 
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!e.Cancel && dirty) mainForm.Form_FormClosing(e);
         }
 
         private void MainFormOnDesignerDirty(object sender, EventArgs e)
@@ -66,10 +71,7 @@ namespace WinFormDesigner
         {
             if (dirty && keyData == (Keys.Control | Keys.S))
             {
-                mainForm.Save();
-                dirty = false;
-                Text = "Windows Form Designer";
-                btnSave.Enabled = false;
+                SaveChanges();
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);

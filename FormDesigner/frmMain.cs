@@ -150,7 +150,7 @@ namespace IM.WinForms
             serviceContainer.AddService(typeof(IUIService), new UIService(this));
             serviceContainer.AddService(typeof(IEventBindingService), _language.GetEventBindingService(serviceContainer, codeFile));
 
-            var resourceFile = codeFile.Replace(".ps1", ".resources.ps1");
+            var resourceFile = Path.ChangeExtension(codeFile, ".resources.ps1");
 
             serviceContainer.AddService(typeof(IResourceService), new ResourceService(resourceFile));
             serviceContainer.AddService(typeof(IToolboxService), lstToolbox);
@@ -193,7 +193,6 @@ namespace IM.WinForms
             };
             host.ComponentChanged += (sender, e) => SetDirty();
             host.TransactionClosed += (sender, e) => SetDirty();
-            host.Saved += Host_Saved;
         }
 
         private void Designer_KeyDown(object sender, PreviewKeyDownEventArgs e)
@@ -244,11 +243,6 @@ namespace IM.WinForms
                     host.DestroyComponent(control);
                 }
             }
-        }
-
-        private void Host_Saved(object sender, EventArgs e)
-        {
-            unsaved = false;
         }
 
         private void SetDirty()
@@ -352,75 +346,107 @@ namespace IM.WinForms
 
         public void Save(bool saveAs = false, EventGenerationType eventGenerationType = EventGenerationType.Variable)
         {
+            TrySave(saveAs, eventGenerationType);
+        }
+
+        public bool TrySave(bool saveAs = false, EventGenerationType eventGenerationType = EventGenerationType.Variable)
+        {
             try
             {
-                var rs = serviceContainer.GetService(typeof(IResourceService)) as ResourceService;
-
-                if (string.IsNullOrEmpty(this.codeFile) || saveAs)
+                var targetCode = codeFile;
+                var targetDesigner = designerFile;
+                if (string.IsNullOrEmpty(targetCode) || saveAs)
                 {
-                    SaveFileDialog saveFileDialog = new SaveFileDialog();
-                    saveFileDialog.Filter = _language.FileFilter;
-                    if (saveFileDialog.ShowDialog() == DialogResult.OK)
+                    using (var dialog = new SaveFileDialog { Filter = _language.FileFilter })
                     {
-                        rs._resourceFile = saveFileDialog.FileName.ToLower().Replace(".ps1", ".resources.ps1");
-                        this.codeFile = saveFileDialog.FileName;
-                        this.designerFile = saveFileDialog.FileName.ToLower().Replace(".ps1", ".designer.ps1");
-                        host.FileName = this.designerFile;
+                        if (dialog.ShowDialog() != DialogResult.OK) return false;
+                        targetCode = dialog.FileName;
+                        targetDesigner = Path.ChangeExtension(targetCode, ".designer.ps1");
+                    }
+                }
 
-                        CodeDomProvider codeDomProvider = null;
+                var resources = (ResourceService)serviceContainer.GetService(typeof(IResourceService));
+                var targetResources = Path.ChangeExtension(targetCode, ".resources.ps1");
+                using (var transaction = new FormOutputTransaction(targetCode, targetDesigner, targetResources))
+                {
+                    var stagedCode = transaction.Stage(targetCode);
+                    var stagedDesigner = transaction.Stage(targetDesigner);
+                    if (File.Exists(targetCode)) File.Copy(targetCode, stagedCode);
+                    var originalProvider = host.CodeDomProvider;
+                    var originalResources = resources._resourceFile;
+                    var originalDesigner = host.FileName;
+
+                    // Serialization can also add event handlers and write resources.
+                    // Point all three writers at the staged siblings for the entire save.
+                    using (var provider = _language.GetCodeDomProvider(stagedCode, stagedDesigner, eventGenerationType))
+                    {
                         try
                         {
-                            codeDomProvider = _language.GetCodeDomProvider(this.codeFile, this.designerFile, eventGenerationType);
+                            host.FileName = stagedDesigner;
+                            host.CodeDomProvider = provider;
+                            resources._resourceFile = transaction.Stage(targetResources);
+                            RenameForm(stagedCode);
+                            host.Save();
+                            resources.Generate();
                         }
-                        catch (Exception ex)
+                        finally
                         {
-                            MessageBox.Show(ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            Environment.Exit(0);
+                            host.FileName = originalDesigner;
+                            host.CodeDomProvider = originalProvider;
+                            resources._resourceFile = originalResources;
                         }
-                        this.host.CodeDomProvider = codeDomProvider;
                     }
-                    else
-                    {
-                        return;
-                    }
+                    transaction.Commit();
                 }
 
-                if (!string.IsNullOrEmpty(formNewName))
+                if (targetCode != codeFile || targetDesigner != designerFile)
                 {
-                    var contents = File.ReadAllText(codeFile);
-                    var scriptBlock = ScriptBlock.Create(contents);
-
-                    var variableExpressions = scriptBlock.Ast.FindAll(m => m is VariableExpressionAst variable && variable.VariablePath.UserPath.Equals(formOldName, StringComparison.OrdinalIgnoreCase), true);
-                    var replacements = new Dictionary<Ast, string>();
-
-                    foreach(var varexpression in variableExpressions)
-                    {
-                        replacements.Add(varexpression, "$" + formNewName);
-                    }
-
-                    var offset = 0;
-                    var astContents = scriptBlock.Ast.ToString();
-                    foreach (var replacement in replacements.OrderBy(m => m.Key.Extent.StartOffset))
-                    {
-                        var startOffset = replacement.Key.Extent.StartOffset + offset;
-                        var endOffset = replacement.Key.Extent.EndOffset + offset;
-
-                        astContents = astContents.Remove(startOffset, endOffset - startOffset);
-                        astContents = astContents.Insert(startOffset, replacement.Value);
-                        offset += replacement.Value.Length - (endOffset - startOffset);
-                    }
-
-                    File.WriteAllText(codeFile, astContents);
-                    formNewName = null;
-                    formOldName = null;
+                    codeFile = targetCode;
+                    designerFile = targetDesigner;
+                    resources._resourceFile = targetResources;
+                    host.FileName = targetDesigner;
+                    host.CodeDomProvider = _language.GetCodeDomProvider(codeFile, designerFile, eventGenerationType);
                 }
-
-                host.Save();
-                rs.Generate();
+                formNewName = null;
+                formOldName = null;
+                unsaved = false;
+                return true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show("Failed to save form! " + ex.Message, "Failed to save", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+        }
+
+        private void RenameForm(string codeFile)
+        {
+            if (!string.IsNullOrEmpty(formNewName))
+            {
+                var contents = File.ReadAllText(codeFile);
+                var scriptBlock = ScriptBlock.Create(contents);
+
+                var variableExpressions = scriptBlock.Ast.FindAll(m => m is VariableExpressionAst variable && variable.VariablePath.UserPath.Equals(formOldName, StringComparison.OrdinalIgnoreCase), true);
+                var replacements = new Dictionary<Ast, string>();
+
+                foreach(var varexpression in variableExpressions)
+                {
+                    replacements.Add(varexpression, "$" + formNewName);
+                }
+
+                var offset = 0;
+                var astContents = scriptBlock.Ast.ToString();
+                foreach (var replacement in replacements.OrderBy(m => m.Key.Extent.StartOffset))
+                {
+                    var startOffset = replacement.Key.Extent.StartOffset + offset;
+                    var endOffset = replacement.Key.Extent.EndOffset + offset;
+
+                    astContents = astContents.Remove(startOffset, endOffset - startOffset);
+                    astContents = astContents.Insert(startOffset, replacement.Value);
+                    offset += replacement.Value.Length - (endOffset - startOffset);
+                }
+
+                File.WriteAllText(codeFile, astContents);
             }
         }
 

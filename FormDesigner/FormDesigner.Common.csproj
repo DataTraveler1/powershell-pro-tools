@@ -167,6 +167,9 @@
     </Compile>
     <Compile Include="Languages\PowerShell\PowerShellEventBindingService.cs" />
     <Compile Include="EventTab.cs" />
+    <Compile Include="..\FormDesigner.Generator\FormOutputTransaction.cs">
+      <Link>FormOutputTransaction.cs</Link>
+    </Compile>
     <Compile Include="frmMain.cs">
       <SubType>UserControl</SubType>
     </Compile>

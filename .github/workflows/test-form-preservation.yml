@@ -15,7 +15,7 @@ env:
   BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
 jobs:
   designer:
-    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[cmdlet-only]')
     name: Failed resource save and retry
     runs-on: windows-latest
     timeout-minutes: 10
@@ -39,7 +39,7 @@ jobs:
           if-no-files-found: error
   package:
     name: Package ${{ matrix.tree }}
-    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[designer-only]')
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[cmdlet-only]') && !contains(github.event.head_commit.message, '[designer-only]')
     runs-on: windows-latest
     timeout-minutes: 24
     strategy:
@@ -117,5 +117,44 @@ jobs:
         with:
           name: tool-${{ matrix.tree }}
           path: ${{ runner.temp }}/tool-reports/*.json
+          retention-days: 14
+          if-no-files-found: error
+  cmdlets:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && !contains(github.event.head_commit.message, '[designer-only]')
+    name: Verify the locked module, aliases and compiler failures
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PRODUCT: 20a6b8937655a4bcfdd16e7d8b80ece9e2757952
+      TREE: all-38
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish the unsigned module on a detached checkout
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --quiet --detach "$env:RUNNER_TEMP/source" $env:PRODUCT
+          Set-Location "$env:RUNNER_TEMP/source/PowerShellToolsPro.Cmdlets"
+          if ((git rev-parse HEAD) -cne $env:PRODUCT) {throw 'Wrong product'}
+          dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+          dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/module"
+          git diff --exit-code HEAD
+      - name: Check all four parameter sets and both executable controls
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $checks=(New-Item -ItemType Directory "$env:RUNNER_TEMP/checks").FullName
+          $env:SOURCE_SHA=$env:PRODUCT
+          pwsh -NoProfile -NonInteractive -File ./.github/tests/convert-winforms/Test-Output.ps1 -ModulePath "$env:RUNNER_TEMP/module/PowerShellProTools.psd1" -ReportPath "$checks/forms.json"
+          pwsh -NoProfile -NonInteractive -File ./.github/tests/staging/Check-Executable.ps1 -ModuleRoot "$env:RUNNER_TEMP/module" -Mode candidate -Report "$checks/executables.json"
+      - name: Check linked inputs, late failure, rollback and deliberate replacement
+        if: success() || failure()
+        run: ./.github/tests/Check-Companions.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: module-results
+          path: ${{ runner.temp }}/checks/*.json
           retention-days: 14
           if-no-files-found: error

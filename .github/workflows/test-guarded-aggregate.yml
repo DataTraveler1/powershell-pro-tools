@@ -1,0 +1,361 @@
+name: Compare solution locks, packages and runtime checks with the three fork fixes
+on:
+  push:
+    branches: [test/windows-guarded-aggregate]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+jobs:
+  packages:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Test Merge-Script on ${{ matrix.variant }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: combined-fix
+            source: '3ca52c1e05b87138cdfaa7b6036c57fda9abf56d'
+            fixed: 'yes'
+            net10fix: 'yes'
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      DOTNET_NOLOGO: '1'
+      SIGNING_CODE: 'false'
+      CHECKOUT: ${{ matrix.source }}
+      VARIANT: ${{ matrix.variant }}
+      FIXED: ${{ matrix.fixed }}
+      NET10FIX: ${{ matrix.net10fix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify source and available toolchains
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse 'HEAD^') -ne $env:CHECKOUT) { throw 'Unexpected test parent' }
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/tests/' ':!.github/workflows/test-guarded-aggregate.yml'
+          $base = 'cb184179371ea9d60dafd63c28871a69f32aae9a'
+          foreach ($revision in 'e24b9c553c3ad94dd520cbf55f9b37cc80429b78','dd156597c6f0948bd7f32271ca1a8e4ba6f4d13e') {
+              $files = @(git diff --name-only $base $revision)
+              git diff --exit-code $revision $env:CHECKOUT -- $files
+          }
+          $guard = 'f006ea44e6d080da6df9e62a814cf8263d0b66ff'
+          $changed = @(git diff --name-only '1905492e00dbbf61a31d82062c7046ce4bc0957b' $env:CHECKOUT)
+          if (Compare-Object $changed @('HostInjection/FormGeneratorService.cs','vscode/powershellprotools/src/commands/generateTool.ts')) { throw 'Unexpected guard files' }
+          git diff --exit-code $guard $env:CHECKOUT -- $changed vscode/powershellprotools/src/services/powershellservice.ts
+          if (@(git diff --name-only $base $env:CHECKOUT).Count -ne 15) { throw 'Unexpected product changes' }
+          git -c core.whitespace=cr-at-eol diff --check $base $env:CHECKOUT
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:CHECKOUT
+          $env:ImageVersion
+          ./Build/vswhere.exe -latest -property installationVersion
+          ./Build/vswhere.exe -latest -property productPath
+          dotnet --list-sdks
+          if (!(dotnet --list-sdks | Select-String '^11\.0\.101 ')) {
+              'INSTALL_SDK=yes' >> $env:GITHUB_ENV
+          }
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        if: env.INSTALL_SDK == 'yes'
+        with:
+          dotnet-version: 11.0.101
+      - name: Pin SDK and verify PowerShell 7.7.1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location $env:RUNNER_TEMP
+          '{"sdk":{"version":"11.0.101","rollForward":"disable"}}' | Set-Content global.json
+          if ((dotnet --version) -ne '11.0.101') { throw 'Incorrect SDK' }
+          dotnet --info
+          $versions = Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/microsoft.powershell.sdk/index.json'
+          foreach ($ver in '7.5.0','7.6.7','7.7.1') {
+              if ($ver -notin $versions.versions) { throw "Missing Microsoft.PowerShell.SDK $ver" }
+              "NuGet lists Microsoft.PowerShell.SDK $ver"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.1-win-x64.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip' -OutFile $zip -MaximumRetryCount 2
+          $sha = (Get-FileHash -LiteralPath $zip).Hash
+          if ($sha -ne '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48') { throw "Unexpected PowerShell ZIP $sha" }
+          "PowerShell 7.7.1 x64 verified $sha"
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$env:RUNNER_TEMP/pwsh771")
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -Version
+      - name: Locked restore and unsigned cmdlet build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/product/PowerShellToolsPro.Cmdlets"
+          if ((git rev-parse HEAD) -ne $env:CHECKOUT -or (git status --porcelain) -or (dotnet --version) -ne '11.0.101') { throw 'Unexpected product or SDK' }
+          dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+          dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/module"
+          git diff --exit-code HEAD
+      - name: Exercise generated Windows executables and verify runtime versions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -File ./.github/tests/Test-Sdk11.ps1
+      - name: Preserve reports and generated XML for failed builds
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sdk11-${{ matrix.variant }}
+          path: ${{ runner.temp }}/sdk11-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  packager-tests:
+    name: Validate .NET 11 and project settings on ${{ matrix.variant }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: combined
+            source: '3ca52c1e05b87138cdfaa7b6036c57fda9abf56d'
+    env:
+      PRODUCT_SHA: ${{ matrix.source }}
+      SIGNING_CODE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Verify project settings with the actual view model
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --detach "$env:RUNNER_TEMP/product" $env:PRODUCT_SHA
+          ./.github/tests/Test-Sdk11Selection.ps1 -Product "$env:RUNNER_TEMP/product" -Report "$env:RUNNER_TEMP/versions.json" -Candidate
+      - name: Verify locked restore, desktop dependencies and 33 packager cases
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:RUNNER_TEMP/product"
+          if ((git rev-parse HEAD) -ne $env:PRODUCT_SHA -or (git status --porcelain)) { throw 'Unexpected product tree' }
+          $tests = 'PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj'
+          dotnet restore $tests --locked-mode -v quiet
+          git diff --exit-code -- '*/packages.lock.json'
+          # Desktop MSBuild additionally needs four Windows runtime sections on the runner.
+          msbuild $tests -restore -t:Build -p:Configuration=Release -p:Platform=AnyCPU -v:minimal
+          $lock = 'PowerShellToolsPro.Packager.Test/packages.lock.json'
+          if ((git diff --name-only -- '*/packages.lock.json' | Out-String).Trim() -cne $lock) {
+              throw 'Unexpected restore delta'
+          }
+          $before = (git show "HEAD:$lock" | Out-String) | ConvertFrom-Json -AsHashtable
+          $after = Get-Content $lock -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($rid in 'win','win-arm64','win-x64','win-x86') {
+              $section = ".NETFramework,Version=v4.7.2/$rid"
+              if (!$after.dependencies.Contains($section)) { throw "Missing $section" }
+              $after.dependencies.Remove($section)
+          }
+          if ((ConvertTo-Json $after -Compress -Depth 100) -cne (ConvertTo-Json $before -Compress -Depth 100)) {
+              throw 'Unexpected packager test dependency change'
+          }
+          Write-Host 'Locked SDK restore passed. Desktop MSBuild added only the four expected runtime sections.'
+          $ide = ./Build/vswhere.exe -latest -property productPath | Split-Path
+          $runner = Join-Path $ide 'CommonExtensions/Microsoft/TestWindow/vstest.console.exe'
+          $dll = 'PowerShellToolsPro.Packager.Test/bin/Release/PowerShellToolsPro.Packager.Test.dll'
+          $adapter = (Get-ChildItem "$env:USERPROFILE/.nuget/packages/xunit.runner.visualstudio/2.4.3" -File -Recurse -Filter 'xunit.runner.visualstudio.testadapter.dll' | Where-Object FullName -Match 'net4' | Select-Object -First 1).DirectoryName
+          if (!$adapter) { throw 'Missing xUnit adapter' }
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/fixtures").FullName
+          if ([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -ne $env:TEMP) { throw 'Unexpected temporary directory' }
+          & $runner $dll "/TestAdapterPath:$adapter" '/Tests:ValidateStageTests,BundlerTests,AppConfigManagerTests,AppManifestManagerTests,ConfigDeserializerTests' '/Logger:trx;LogFileName=packager.trx' /ResultsDirectory:results
+          $summary = ([xml](Get-Content results/packager.trx -Raw)).TestRun.ResultSummary.Counters
+          if ($summary.total -ne 33 -or $summary.passed -ne 33) { throw 'Unexpected packager test results' }
+          Write-Host 'All 33 packager cases passed.'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sdk11-validation-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/versions.json
+            ${{ runner.temp }}/product/results/packager.trx
+          retention-days: 14
+          if-no-files-found: error
+
+  package:
+    name: Package ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: together
+            sha: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+    env:
+      TREE: ${{ matrix.tree }}
+      PRODUCT: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy bundle runtime
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - name: Check the source and restore designer prerequisites
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'source'
+          git worktree add --quiet --detach $root $env:PRODUCT
+          Set-Location $root
+          if ((git rev-parse HEAD) -cne $env:PRODUCT) { throw 'Wrong source' }
+          git merge-base --is-ancestor $env:BASE_SHA HEAD
+          git diff --stat $env:BASE_SHA HEAD
+          "PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          node --version
+          npm --version
+          foreach ($project in 'FormDesigner','WinFormDesigner') {
+            nuget restore "./$project/packages.config" -PackagesDirectory ./packages -NonInteractive -Verbosity quiet
+          }
+      - name: Build the unsigned extension with fresh dependencies
+        run: |
+          Set-Location $env:PACKAGE_ROOT
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Check developer commands when the integrated repair is present
+        if: matrix.tree == 'together'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location "$env:PACKAGE_ROOT/vscode/powershellprotools"
+          $before = (Get-FileHash ./out/extension.js).Hash
+          npm test
+          & "$env:NODE12" out/test/index.js
+          if ($before -ne (Get-FileHash ./out/extension.js).Hash) { throw 'Testing changed the shipping bundle' }
+      - name: Exercise Generate Tool over a real named pipe without launching an executable
+        run: ./.github/tests/generate-tool/Check.ps1
+      - name: Record current dependency audit
+        run: |
+          Set-Location "$env:PACKAGE_ROOT/vscode/powershellprotools"
+          $PSNativeCommandUseErrorActionPreference = $false
+          $raw = npm audit --json
+          $code = $LASTEXITCODE
+          $audit = $raw | ConvertFrom-Json -AsHashtable
+          if ($code -notin @(0,1) -or !$audit.metadata.vulnerabilities -or $audit.error) { throw "No audit report ($code)" }
+          $raw | Set-Content "$env:RUNNER_TEMP/tool-reports/audit.json"
+          $audit.metadata.vulnerabilities | ConvertTo-Json
+          if ($code -ne 0 -or $audit.metadata.vulnerabilities.total -ne 0) { throw 'Expected zero npm findings' }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tool-${{ matrix.tree }}
+          path: ${{ runner.temp }}/tool-reports/*.json
+          retention-days: 14
+          if-no-files-found: error
+
+  solution:
+    name: Compare post-build locks on ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: dependency-control
+            source: e24b9c553c3ad94dd520cbf55f9b37cc80429b78
+          - tree: first-combination
+            source: 1905492e00dbbf61a31d82062c7046ce4bc0957b
+          - tree: guarded-combination
+            source: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+    env:
+      BUILD_KIND: candidate
+      PRODUCT: ${{ matrix.source }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Check the solution and Visual Studio packages
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --detach "$env:RUNNER_TEMP/candidate" $env:PRODUCT
+          ./.github/tests/Build-Legacy.ps1
+          Set-Location "$env:RUNNER_TEMP/candidate"
+          $vsix = @(Get-ChildItem bin/Release/PowerShellTools.*.vsix -File)
+          if ($vsix.Count -ne 2) { throw 'Expected both Visual Studio VSIX files' }
+          $vsix | Get-FileHash | Format-List
+          $files = @('PowerShellTools.2022','PowerShellTools.Test','PowerShellTools','PowerShellToolsPro.Packager.Test') | ForEach-Object { "$_/packages.lock.json" }
+          git diff --exit-code 'e24b9c553c3ad94dd520cbf55f9b37cc80429b78' HEAD -- '*/packages.lock.json'
+          $dirty = @(git diff --name-only HEAD -- '*/packages.lock.json')
+          if (Compare-Object $files $dirty -CaseSensitive) { throw 'Unexpected desktop restore changes' }
+          foreach ($file in $files) {
+              $old = (git show "HEAD:$file" | Out-String) | ConvertFrom-Json -AsHashtable
+              $new = Get-Content $file -Raw | ConvertFrom-Json -AsHashtable
+              $counts = foreach ($rid in 'win','win-arm64','win-x64','win-x86') {
+                  $key = ".NETFramework,Version=v4.7.2/$rid"
+                  if (!$new.dependencies.Contains($key) -or $old.dependencies.Contains($key)) { throw "Unexpected runtime sections for $file" }
+                  if ($new.dependencies[$key].Contains('Microsoft.Build.Tasks.Core')) { throw "Tasks.Core returned for $file" }
+                  $new.dependencies[$key].Count
+                  $new.dependencies.Remove($key)
+              }
+              if ((ConvertTo-Json $old -Compress -Depth 100) -cne (ConvertTo-Json $new -Compress -Depth 100)) { throw "Additional change in $file" }
+              $hash = (git hash-object -- $file)
+              Write-Host "Desktop graph $hash $file runtime counts $counts"
+          }
+          Write-Host 'Only four Windows runtime sections appeared in each of the four desktop locks. All original entries are unchanged.'
+
+  host:
+    name: Test the host against the combined changes
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PRODUCT: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 6.0.x
+      - name: Run the 47 host tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git worktree add --detach "$env:RUNNER_TEMP/host" $env:PRODUCT
+          Set-Location "$env:RUNNER_TEMP/host"
+          $env:PSModuleAnalysisCachePath = "$env:RUNNER_TEMP/host-tests.cache"
+          $project = 'PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj'
+          dotnet restore $project --locked-mode --verbosity quiet
+          git diff --exit-code HEAD -- '*/packages.lock.json'
+          dotnet build $project --no-restore -c Release --verbosity quiet -p:SkipPowerShellProToolsPostBuild=true
+          dotnet test $project --configuration Release --no-build --no-restore --results-directory results --logger "trx;LogFileName=host.trx" --blame-hang-timeout 120s
+          $counts = ([xml](Get-Content results/host.trx -Raw)).TestRun.ResultSummary.Counters
+          if ($counts.total -ne 47 -or $counts.passed -ne 47) { throw 'Unexpected host test results' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: host-combined
+          path: ${{ runner.temp }}/host/results/host.trx
+          retention-days: 14
+          if-no-files-found: error

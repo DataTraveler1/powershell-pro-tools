@@ -19,7 +19,7 @@ foreach ($file in $templates) {
     }
 }
 $assembly = [Reflection.Assembly]::LoadFrom("$pack/bin/Release/netstandard2.0/PowerShellToolsPro.Packager.dll")
-$fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'packaging fixtures')
+$fixture = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'packaging-fixtures')
 $module = New-Item -ItemType Directory -Path "$fixture/EmbeddedFixture"
 $source = Join-Path $fixture 'Application.ps1'
 $env:PPT_REPORT = $fixture.FullName
@@ -27,7 +27,8 @@ Set-Content -LiteralPath "$module/EmbeddedFixture.psm1" -Value 'function Get-Fix
 Set-Content -LiteralPath $source -Value @'
 $ErrorActionPreference = 'Stop'
 try {
-Import-Module EmbeddedFixture
+[IO.File]::WriteAllText("$env:PPT_REPORT\$PID.started", $env:PSModulePath)
+Import-Module EmbeddedFixture -ErrorAction Stop
 $location = (Get-Module EmbeddedFixture).ModuleBase
 if ($env:PPT_RETAIN) { [IO.File]::WriteAllText("$location\other.txt", 'preserve') }
 [IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", (Get-Fixture) + '|' + $location)
@@ -66,7 +67,8 @@ function Read-Fixture($Process) {
     if (!$Process.WaitForExit(60000)) { $Process.Kill($true); throw 'Fixture deadline' }
     $record = Join-Path $fixture "$($Process.Id).txt"
     if ($Process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $record)) {
-        Get-ChildItem -LiteralPath $fixture -Recurse -File | Where-Object Extension -in '.err','.error','.out' | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
+        Get-ChildItem -LiteralPath $fixture -Recurse -File | Where-Object Extension -in '.err','.error','.out','.started','.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
+        Write-Host "Check marker: $record"
         throw "Fixture exit $($Process.ExitCode)"
     }
     $status,$location = (Get-Content -LiteralPath $record -Raw).Split('|')
@@ -105,6 +107,7 @@ try {
 finally { $instance.Dispose() }
 Assert-Observed ($stopped -and !(Test-Path -LiteralPath $stage)) 'cancellation retains original error and clears staged files'
 $null = New-FixtureHost 'service' -Service
+$env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = Join-Path $env:RUNNER_TEMP 'extract-native'
 $coreExe = New-FixtureHost 'core' -Core
 $corePath = Read-Fixture (Start-Fixture $coreExe)
 Assert-Observed (!(Test-Path -LiteralPath "$corePath/EmbeddedFixture.psm1")) 'core fixture module removed'

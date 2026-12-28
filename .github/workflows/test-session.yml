@@ -1,0 +1,57 @@
+name: Check PowerShell session transport on Windows
+on:
+  push:
+    branches: [test/tools07-session-lifecycle]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  transport:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: lifecycle
+            revision: f0a9b110aefdd46f0274749735b9cf4b868d6cc4
+            candidate: 'yes'
+    env:
+      SOURCE: ${{ matrix.revision }}
+      CANDIDATE: ${{ matrix.candidate }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify locked TypeScript and extension bundle
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          git worktree add --detach --quiet "$env:RUNNER_TEMP/product" $env:SOURCE
+          Set-Location "$env:RUNNER_TEMP/product/vscode/powershellprotools"
+          if((git rev-parse HEAD) -ne $env:SOURCE -or (git status --porcelain)){throw 'Unexpected source'}
+          npm ci
+          npm run compile
+          npm test
+          git diff --exit-code -- package.json package-lock.json
+      - name: Check session replacement, workspace replay, timeouts and stale responses
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location "$env:RUNNER_TEMP/product/vscode/powershellprotools"
+          $env:REPORT="$env:RUNNER_TEMP/transport.json"
+          $env:NODE_PATH="$PWD/node_modules"
+          node "$env:GITHUB_WORKSPACE/.github/tests/session/transport.cjs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: transport-${{ matrix.label }}
+          path: ${{ runner.temp }}/transport.json
+          retention-days: 14
+          if-no-files-found: warn

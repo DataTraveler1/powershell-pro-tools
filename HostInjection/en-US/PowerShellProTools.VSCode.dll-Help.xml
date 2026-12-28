@@ -3732,6 +3732,13 @@ Prompts the user to select a build configuration.</maml:para>
           </maml:description>
           <command:parameterValue required="false" variableLength="true">System.String</command:parameterValue>
         </command:parameter>
+        <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+          <maml:name>Session</maml:name>
+          <maml:description>
+            <maml:para>Binds the server to the current VS Code runspace and replaces any earlier session server in the same process. The extension must connect the log pipe and confirm a reverse challenge before using the session. Omit this switch for the legacy protocol.</maml:para>
+          </maml:description>
+          <command:parameterValue required="false" variableLength="true">System.Management.Automation.SwitchParameter</command:parameterValue>
+        </command:parameter>
       </command:syntaxItem>
     </command:syntax>
     <command:parameters>
@@ -3741,6 +3748,13 @@ Prompts the user to select a build configuration.</maml:para>
           <maml:para>The named pipe used by the host server.</maml:para>
         </maml:description>
         <command:parameterValue required="false" variableLength="true">System.String</command:parameterValue>
+      </command:parameter>
+      <command:parameter required="false" variableLength="false" globbing="false" pipelineInput="false" position="Named" aliases="none">
+        <maml:name>Session</maml:name>
+        <maml:description>
+          <maml:para>Binds the server to the current VS Code runspace and replaces any earlier session server in the same process. The extension must connect the log pipe and confirm a reverse challenge before using the session. Omit this switch for the legacy protocol.</maml:para>
+        </maml:description>
+        <command:parameterValue required="false" variableLength="true">System.Management.Automation.SwitchParameter</command:parameterValue>
       </command:parameter>
     </command:parameters>
     <command:inputTypes />

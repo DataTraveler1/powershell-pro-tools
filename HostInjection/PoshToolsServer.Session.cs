@@ -155,7 +155,10 @@ Get-Runspace | Where-Object {
                     .AddParameter("PassThru").AddParameter("ErrorAction", "Stop").Invoke();
                 // The module probes optional variables with -ErrorAction SilentlyContinue.
                 // HadErrors includes those probes even when import completed normally.
-                if (imported.Count == 0 || ps.Streams.Error.Count != 0)
+                if (imported.Count != 1 || !(imported[0].BaseObject is PSModuleInfo module) ||
+                    module.Name != "PowerShellProTools.VSCode" ||
+                    !module.ExportedCmdlets.TryGetValue("Start-PoshToolsServer", out var start) ||
+                    start.ImplementingType != typeof(StartPoshToolsServerCommand) || ps.Streams.Error.Count != 0)
                     throw new InvalidOperationException("Failed to import the VS Code host module. " +
                         string.Join("; ", ps.Streams.Error.Select(error => error.ToString())));
             }

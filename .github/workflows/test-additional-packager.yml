@@ -1,0 +1,92 @@
+name: Compare existing packager tests before and after 38 PRs
+on:
+  push:
+    branches: [test/generate-tool-baseline]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  SIGNING_CODE: 'false'
+jobs:
+  packager-tests:
+    name: Existing packager tests on ${{ matrix.tree }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: upstream
+            sha: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+          - tree: integrated
+            sha: cb184179371ea9d60dafd63c28871a69f32aae9a
+    env:
+      PRODUCT_SHA: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Verify locked restore, desktop dependencies and 23 additional tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'product'
+          git worktree add --quiet --detach $root $env:PRODUCT_SHA
+          Set-Location $root
+          if ((git rev-parse HEAD) -cne $env:PRODUCT_SHA) { throw 'Unexpected head' }
+          $tests = 'PowerShellToolsPro.Packager.Test/PowerShellToolsPro.Packager.Test.csproj'
+          dotnet restore $tests --locked-mode -v quiet
+          git diff --exit-code -- '*/packages.lock.json'
+          # Desktop MSBuild additionally needs four Windows runtime sections on the runner.
+          msbuild $tests -restore -t:Build -p:Configuration=Release -p:Platform=AnyCPU -v:minimal
+          $lock = 'PowerShellToolsPro.Packager.Test/packages.lock.json'
+          if ((git diff --name-only -- '*/packages.lock.json' | Out-String).Trim() -cne $lock) {
+              throw 'Unexpected restore delta'
+          }
+          $before = (git show "HEAD:$lock" | Out-String) | ConvertFrom-Json -AsHashtable
+          $after = Get-Content $lock -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($rid in 'win','win-arm64','win-x64','win-x86') {
+              $section = ".NETFramework,Version=v4.7.2/$rid"
+              if (!$after.dependencies.Contains($section)) { throw "Missing $section" }
+              $after.dependencies.Remove($section)
+          }
+          if ((ConvertTo-Json $after -Compress -Depth 100) -cne (ConvertTo-Json $before -Compress -Depth 100)) {
+              throw 'Unexpected packager test dependency change'
+          }
+          Write-Host 'Locked SDK restore passed. Desktop MSBuild added only the four expected runtime sections.'
+          $ide = ./Build/vswhere.exe -latest -property productPath | Split-Path
+          $runner = Join-Path $ide 'CommonExtensions/Microsoft/TestWindow/vstest.console.exe'
+          $dll = 'PowerShellToolsPro.Packager.Test/bin/Release/PowerShellToolsPro.Packager.Test.dll'
+          $adapter = (Get-ChildItem "$env:USERPROFILE/.nuget/packages/xunit.runner.visualstudio/2.4.3" -File -Recurse -Filter 'xunit.runner.visualstudio.testadapter.dll' | Where-Object FullName -Match 'net4' | Select-Object -First 1).DirectoryName
+          if (!$adapter) { throw 'Missing xUnit adapter' }
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/fixtures").FullName
+          if ([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -ne $env:TEMP) { throw 'Unexpected temp directory' }
+          $out = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/results").FullName
+          $expected = @(foreach ($name in 'BundlerTests','AppConfigManagerTests','AppManifestManagerTests') {
+            $contents = Get-Content -Raw "PowerShellToolsPro.Packager.Test/$name.cs"
+            [regex]::Matches($contents,'\[Fact\]\s+public void (Should\w+)\(') | ForEach-Object { $_.Groups[1].Value }
+          })
+          if ($expected.Count -ne 23) { throw "Expected 23 tests, found $($expected.Count)" }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $runner $dll "/TestAdapterPath:$adapter" "/Tests:$($expected -join ',')" '/Logger:trx;LogFileName=packager.trx' "/ResultsDirectory:$out"
+          $status = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $true
+          $results = @(([xml](Get-Content "$out/packager.trx" -Raw)).TestRun.Results.UnitTestResult)
+          $names = @($results | ForEach-Object { $_.testName.Split('.')[-1] })
+          if ($names.Count -ne 23 -or (Compare-Object $names $expected -CaseSensitive)) { throw 'Unexpected test identities' }
+          $outcomes = @($results | Sort-Object testName | Select-Object testName,outcome)
+          $outcomes | Format-Table
+          [ordered]@{ source=$env:PRODUCT_SHA; status=$status; cases=$outcomes } | ConvertTo-Json -Depth 5 | Set-Content "$out/packager.json"
+          if ($status -or ($results | Where-Object outcome -ne Passed)) { throw 'One or more test failures, compare the two controls' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: additional-packager-${{ matrix.tree }}
+          path: ${{ runner.temp }}/results
+          retention-days: 14
+          if-no-files-found: error

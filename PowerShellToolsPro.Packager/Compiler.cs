@@ -42,7 +42,7 @@ namespace PowerShellToolsPro.Packager
             var tempDirectory = Path.Combine(outputDirectory, "bin"); // Path.GetTempPath();
             tempDirectory = Path.Combine(tempDirectory, Guid.NewGuid().ToString("N"));
 
-            if (config.RuntimeIdentifier.Equals("win7-x64") && (config.DotNetVersion.StartsWith("net8") || config.DotNetVersion.StartsWith("net9") || config.DotNetVersion.StartsWith("net10.")))
+            if (config.RuntimeIdentifier.Equals("win7-x64") && (config.DotNetVersion.StartsWith("net8") || config.DotNetVersion.StartsWith("net9") || config.DotNetVersion.StartsWith("net10.") || config.DotNetVersion.StartsWith("net11.")))
             {
                 config.RuntimeIdentifier = "win-x64";
             }
@@ -518,7 +518,7 @@ namespace PowerShellToolsPro.Packager
 
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && config.RuntimeIdentifier != "linux-x64" && !config.Lightweight)
                 {
-                    if (dotnetversion == "net5.0" || dotnetversion == "net6.0" || dotnetversion == "net7.0" || dotnetversion == "net8.0" || dotnetversion == "net9.0" || dotnetversion == "net10.0")
+                    if (dotnetversion == "net5.0" || dotnetversion == "net6.0" || dotnetversion == "net7.0" || dotnetversion == "net8.0" || dotnetversion == "net9.0" || dotnetversion == "net10.0" || dotnetversion == "net11.0")
                     {
                         dotnetversion += "-windows";
                     }
@@ -904,7 +904,7 @@ namespace PowerShellToolsPro.Packager
 
         private bool IsDotNetFrameworkInstalled(string version)
         {
-            if (version.StartsWith("netcoreapp") || version == "net5.0" || version == "net6.0" || version == "net7.0" || version == "net8.0" || version == "net9.0" || version == "net10.0" ) return true;
+            if (version.StartsWith("netcoreapp") || version == "net5.0" || version == "net6.0" || version == "net7.0" || version == "net8.0" || version == "net9.0" || version == "net10.0" || version == "net11.0" || version == "net11.0-windows") return true;
 
             var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
             var referenceAssemblies = Path.Combine(programFiles, @"Reference Assemblies\Microsoft\Framework\.NETFramework");

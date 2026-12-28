@@ -90,7 +90,8 @@ namespace PowerShellTools.Shared.Project.PropertyPages
                 "7.4.6",
                 "7.4.7",
                 "7.5.0",
-                "7.6.7"
+                "7.6.7",
+                "7.7.1"
             };
 
             NetVersions = new[]
@@ -107,7 +108,8 @@ namespace PowerShellTools.Shared.Project.PropertyPages
                 "net7.0",
                 "net8.0",
                 "net9.0",
-                "net10.0"
+                "net10.0",
+                "net11.0"
             };
 
             OutputTypes = new[]
@@ -280,6 +282,12 @@ namespace PowerShellTools.Shared.Project.PropertyPages
                     NetVersion = "net10.0";
                     DotNetVersionEnabled = false;
                 }              
+
+                if (Version.TryParse(value, out Version version7) && version7.Major == 7 && version7.Minor == 7)
+                {
+                    NetVersion = "net11.0";
+                    DotNetVersionEnabled = false;
+                }
 
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PowerShellVersion)));
             }

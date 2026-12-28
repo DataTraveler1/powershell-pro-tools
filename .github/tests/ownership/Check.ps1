@@ -67,7 +67,10 @@ function Read-Fixture($Process) {
     if (!$Process.WaitForExit(60000)) { $Process.Kill($true); throw 'Fixture deadline' }
     $record = Join-Path $fixture "$($Process.Id).txt"
     if ($Process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $record)) {
-        Get-ChildItem -LiteralPath $fixture -Recurse -File | Where-Object Extension -in '.err','.error','.out','.started','.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
+        Get-ChildItem -LiteralPath $fixture -Recurse -File | Where-Object Extension -in '.err','.error','.out','.started','.txt' | ForEach-Object {
+            Write-Host $_.Name
+            Get-Content -LiteralPath $_.FullName -TotalCount 8 | Write-Host
+        }
         Write-Host "Check marker: $record"
         throw "Fixture exit $($Process.ExitCode)"
     }

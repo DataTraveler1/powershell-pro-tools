@@ -1,0 +1,53 @@
+name: Exercise VS Code workspace events and delayed rename results
+on:
+  push:
+    branches: [test/tools07-events]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  client:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      CONTROL: 3ca52c1e05b87138cdfaa7b6036c57fda9abf56d
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare the actual workspace listeners, RPC wrappers, and rename provider
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tests = (Resolve-Path .github/tests/workspace-events).Path
+          $cases = [ordered]@{control=$env:CONTROL}
+          if ($env:PRODUCT) { $cases.candidate = $env:PRODUCT }
+          $null = New-Item -Type Directory "$env:RUNNER_TEMP/results"
+          foreach ($case in $cases.Keys) {
+            $sha = $cases[$case]
+            $root = "$env:RUNNER_TEMP/$case"
+            git worktree add --quiet --detach $root $sha
+            Push-Location "$root/vscode/powershellprotools"
+            try {
+              if ((git rev-parse HEAD) -cne $sha -or (git status --porcelain)) { throw 'Wrong source' }
+              npm ci --no-audit --no-fund
+              npm run compile
+              node "$tests/events.cjs" $case $sha
+              if ($case -eq 'candidate') { npm test }
+              git diff --exit-code HEAD -- package*.json src
+            } finally { Pop-Location }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          path: ${{ runner.temp }}/results/*.json
+          name: workspace-events
+          if-no-files-found: error
+          retention-days: 14

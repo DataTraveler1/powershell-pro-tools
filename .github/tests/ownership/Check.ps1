@@ -98,15 +98,15 @@ Assert-Observed ($probe.Error -match 'Controlled failure' -and $probe.Requests()
 Assert-Observed (Test-Path -LiteralPath "$env:TEMP/IronmanPowerShellHost/fixture") 'incomplete cache directory survives failed transfer'
 
 # Stop at the first directory creation. No actual publish, file deletion or installation.
-$script:requests = 0
+$observations = [Collections.Generic.List[string]]::new()
 function Import-Module { param($Name, $RequiredVersion, [switch]$PassThru, $ErrorAction) 'fixture' }
 function Install-Module { throw 'Unexpected install' }
 function dotnet { $global:LASTEXITCODE = 17 }
-function Remove-Item { $script:requests++ }
+function Remove-Item { $observations.Add('remove') }
 function New-Item { throw 'Reached directory creation' }
 $original = Get-Location
 try { & "$pack/../PowerShellToolsPro.Cmdlets/build.ps1" -OutputDirectory $temp.FullName }
 catch { if ($_.Exception.Message -ne 'Reached directory creation') { throw } }
 finally { if ((Get-Location).Path -ne $original.Path) { Pop-Location } }
 $global:LASTEXITCODE = 0
-Assert-Observed ($script:requests -eq 1) 'output cleanup requested even after failed publish'
+Assert-Observed ($observations.Count -eq 1 -and $observations[0] -eq 'remove') 'output cleanup requested even after failed publish'

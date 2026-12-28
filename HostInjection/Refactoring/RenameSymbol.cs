@@ -133,8 +133,11 @@ namespace PowerShellProTools.Common.Refactoring
                 return null;
             }
 
-            var nameIndex = firstLine.IndexOf(function.Name, StringComparison.OrdinalIgnoreCase);
-            if (nameIndex < 0)
+            // A short name such as "f" also occurs inside the function keyword.
+            var nameIndex = 0;
+            while (nameIndex < firstLine.Length && !char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
+            while (nameIndex < firstLine.Length && char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
+            if (!firstLine.Substring(nameIndex).StartsWith(function.Name, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }

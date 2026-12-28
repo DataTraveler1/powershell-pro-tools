@@ -89,9 +89,10 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [switch]$Restart, [s
     if (@($events | Where-Object event -eq ready-check).Count -ne 3) { throw 'Missing lifecycle milestone' }
     if (@($events | Where-Object event -eq sample).Count -ne 7) { throw 'Incomplete document comparison' }
     $outcome=$events | Where-Object event -eq lifetime
-    if ($outcome.changed) {Write-Host '::warning::A held editor reference returned the other fixture document after same-process recovery.'}
+    if ($outcome.changed) {Write-Host "::warning::A held editor reference returned the other fixture document after same-process recovery (persistence $Enabled)."}
     foreach($tag in 'alpha','beta') {
         if ([IO.File]::ReadAllText("$project/$tag.txt") -cne "fixture-$tag") {throw 'Fixture file changed'}
     }
 }
 Invoke-TerminalCase observed $true
+Invoke-TerminalCase observed $false

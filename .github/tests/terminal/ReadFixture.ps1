@@ -2,7 +2,7 @@
 param([ValidateSet('capture','before','confirmed','rebound','fresh','after','replacement')][string]$Step)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -cne 'DataTraveler1/powershell-pro-tools' -or !$IsWindows) { throw 'Fork Windows job required' }
-$directory = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'observed-True/project'))
+$directory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../project'))
 function Read-FixtureDocument($Document) {
     if ($null -eq $Document) { return 'missing' }
     try {

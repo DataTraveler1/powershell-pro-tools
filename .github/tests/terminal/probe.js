@@ -20,7 +20,7 @@ async function run(context) {
     const ms=vscode.extensions.getExtension('ms-vscode.powershell');
     const ppt=vscode.extensions.getExtension('ironmansoftware.powershellprotools');
     const enabled=vscode.workspace.getConfiguration('terminal.integrated').get('enablePersistentSessions');
-    check(ms && ppt && ms.packageJSON.version===config.version && enabled===true,'disposable profile');
+    check(ms && ppt && ms.packageJSON.version===config.version && enabled===config.enabled,'disposable profile');
     const api=await ms.activate();
     const id=api.registerExternalExtension(context.extension.id);
     context.subscriptions.push({dispose:()=>api.unregisterExternalExtension(id)});

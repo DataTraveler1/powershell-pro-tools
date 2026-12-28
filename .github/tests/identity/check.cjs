@@ -121,5 +121,27 @@ async function run() {
     assert.ok(Date.now()-before < 5000);
     assert.equal(writes,0);
     console.log('Verified delayed, withdrawn, never-resolving PID and API, zero terminal mutations');
+
+    // Race a new PSES candidate against a delayed PID. The first terminal
+    // stays alive and is still listed, but it is no longer unambiguous.
+    const starting = terminal(pause(90,51));
+    const pending = attempt([starting]);
+    await pause(30);
+    window.terminals = [starting,duplicate];
+    const changed = await pending;
+    console.log('Selected despite new candidate:', !!changed);
+
+    // The previous session's JSON may go away before its terminal closes.
+    const ready = terminal(51);
+    picker = items => {
+        fs.renameSync(sessionFile(100001), path.join(root,'retired.json'));
+        return items[0];
+    };
+    const retired = await attempt([ready,duplicate],true);
+    console.log('Selected after retirement during explicit choice:', !!retired);
+    const expectRace = process.env.PRODUCT.startsWith('ea6d33c');
+    assert.equal(!!changed,expectRace);
+    assert.equal(!!retired,expectRace);
+    assert.equal(writes,0);
 }
 run().catch(error => {console.error(error); process.exitCode=1;});

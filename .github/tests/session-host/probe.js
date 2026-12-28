@@ -39,7 +39,17 @@ async function invoke(name,method,args=[],legacy=!fixed) {
         }
         pipe.setEncoding('utf8');
         pipe.on('error',reject);
-        pipe.on('data',text=>{result+=text;if(!legacy && result.endsWith('\n')) finish();});
+        pipe.on('data',text=>{
+            result+=text;
+            if(legacy) {
+                let value;
+                try { value=JSON.parse(Buffer.from(result,'base64').toString('utf8')); }
+                catch { return; }
+                clearTimeout(timer);
+                pipe.destroy();
+                resolve(value);
+            } else if(result.endsWith('\n')) finish();
+        });
         pipe.on('end',()=>{if(legacy||!result.endsWith('\n'))finish();});
         pipe.write(Buffer.from(JSON.stringify({method,args})).toString('base64')+'\r\n');
     });

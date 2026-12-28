@@ -56,8 +56,8 @@ $flags = [Reflection.BindingFlags]'NonPublic, Static'
 $tool = $assembly.GetType('PowerShellToolsPro.Packager.Obfuscator', $true)
 $makeConfig = $tool.GetMethod('MakeConfigurationFile', $flags)
 $paths = foreach ($name in 'first','second') {
-    $assemblyPath = (Join-Path $temp.FullName "$name/sample.exe")
-    $config = $makeConfig.Invoke($null, [object[]]@($assemblyPath))
+    $assemblyPath = [IO.Path]::Combine($temp.FullName, "$name/sample.exe")
+    $config = $makeConfig.Invoke($null, [object[]]@($assemblyPath.PSObject.BaseObject))
     ([xml](Get-Content -LiteralPath $config -Raw)).Obfuscator.Var | Where-Object name -eq 'OutPath' | ForEach-Object value
 }
 Assert-Observed ($paths.Count -eq 2 -and $paths[0] -eq $paths[1]) 'same-name tool outputs share a directory'

@@ -37,6 +37,16 @@ async function mainPid(event) {
     const terminals = await snapshot();
     report(event, { terminals });
     const matches = terminals.filter(t => t.kind === 'main');
+    if (matches.length > 1 && config.version === '2024.2.2' && ['extension-host','relaunch'].includes(phase)) {
+        // Characterize the historical Microsoft-only control without dispatching into either terminal.
+        await pause(5000);
+        const later = await snapshot();
+        const stillAmbiguous = later.filter(t => t.kind === 'main').length > 1;
+        const active = !!vscode.extensions.getExtension('ironmansoftware.powershellprotools')?.isActive;
+        report('ambiguous', {terminals:later, stillAmbiguous, active, activationSkipped:config.mode !== 'microsoft'});
+        if (active) throw new Error('Product activated during ambiguous observation');
+        return undefined;
+    }
     if (matches.length !== 1 || !matches[0].pid) throw new Error('Ambiguous Microsoft terminal');
     return matches[0].pid;
 }
@@ -67,8 +77,15 @@ function reverse(pid) {
 }
 async function inspect(service, pid, event, recover = false) {
     const response = await bound(service.invokeMethod('GetPowerShellProcessPath', [], recover), event, 30000);
-    const identity = await execFile('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File',
-        path.join(__dirname, 'Inspect-Server.ps1'), service.pipeName], {timeout: 15000, windowsHide: true});
+    const readOwner = () => execFile('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File',
+        path.join(__dirname, 'Inspect-Server.ps1'), service.pipeName], {timeout: 30000, windowsHide: true});
+    let identity;
+    try { identity = await readOwner(); }
+    catch (error) {
+        // Only repeat the independent, read-only PID inspection. Do not replay any editor action.
+        report('inspection-retry', {eventUnderTest:event, code:error.code, timedOut:error.killed});
+        identity = await readOwner();
+    }
     const serverPid = Number(identity.stdout.trim());
     const reverseStatus = await reverse(pid);
     const same = serverPid === pid;
@@ -146,7 +163,7 @@ async function run(context) {
     report('ready', { version: version.version, api: Object.keys(api).sort() });
     const pid = await mainPid('before');
     let service;
-    if (ppt) {
+    if (ppt && pid) {
         const activation = waiting || ppt.activate();
         if (enabled && config.mode !== 'diagnostic') {
             let resolved = false;

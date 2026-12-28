@@ -19,7 +19,8 @@ try {
     $bytes = [Text.Encoding]::UTF8.GetBytes($encoded)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
-    $result = [IO.StreamReader]::new($stream).ReadToEnd()
+    $read = [IO.StreamReader]::new($stream).ReadToEndAsync()
+    $result = $read.WaitAsync([TimeSpan]::FromSeconds(8)).GetAwaiter().GetResult()
     $response = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($result)) | ConvertFrom-Json
     if ($response.Error -or !$response.Data) { throw 'Server probe failed' }
     $serverPid

@@ -7,7 +7,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   SIGNING_CODE: 'false'
-  SOURCE: 0b6bdfa3bfdb200972256006f93fec68b4be8b5f
+  SOURCE: d3de19606778f88986e36dd56464c52dd7be1c0e
 jobs:
   stage:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
@@ -33,5 +33,16 @@ jobs:
           dotnet build -c Release --no-restore -p:SignAssembly=false
       - name: Check output ownership without invoking external build tools
         run: ./.github/tests/ownership/Cmdlets.ps1
+      - name: Check isolated host cache failures and retry with local data only
+        run: ./.github/tests/ownership/Cache.ps1
       - name: Exercise isolated staging contracts
-        run: ./.github/tests/ownership/Check.ps1
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.1-win-x64.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip' -OutFile $zip -MaximumRetryCount 2
+          $sha = (Get-FileHash -LiteralPath $zip).Hash
+          if ($sha -ne '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48') { throw "Unexpected PowerShell ZIP $sha" }
+          "PowerShell 7.7.1 x64 verified $sha"
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$env:RUNNER_TEMP/pwsh771")
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -Version
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -File ./.github/tests/ownership/Check.ps1

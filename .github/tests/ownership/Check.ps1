@@ -26,10 +26,15 @@ $env:PPT_REPORT = $fixture.FullName
 Set-Content -LiteralPath "$module/EmbeddedFixture.psm1" -Value 'function Get-Fixture { "embedded" }'
 Set-Content -LiteralPath $source -Value @'
 $ErrorActionPreference = 'Stop'
+try {
 Import-Module EmbeddedFixture
 $location = (Get-Module EmbeddedFixture).ModuleBase
 if ($env:PPT_RETAIN) { [IO.File]::WriteAllText("$location\other.txt", 'preserve') }
 [IO.File]::WriteAllText("$env:PPT_REPORT\$PID.txt", (Get-Fixture) + '|' + $location)
+} catch {
+    [IO.File]::WriteAllText("$env:PPT_REPORT\$PID.error", $_.Exception.ToString())
+    throw
+}
 '@
 function New-FixtureHost([string]$Name, [switch]$Empty, [switch]$Service, [switch]$Core) {
     $dest = Join-Path $fixture $Name
@@ -61,7 +66,7 @@ function Read-Fixture($Process) {
     if (!$Process.WaitForExit(60000)) { $Process.Kill($true); throw 'Fixture deadline' }
     $record = Join-Path $fixture "$($Process.Id).txt"
     if ($Process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $record)) {
-        Get-ChildItem -LiteralPath $fixture -Filter '*.err' -Recurse | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
+        Get-ChildItem -LiteralPath $fixture -Recurse -File | Where-Object Extension -in '.err','.error','.out' | ForEach-Object { Get-Content -LiteralPath $_.FullName -TotalCount 8 }
         throw "Fixture exit $($Process.ExitCode)"
     }
     $status,$location = (Get-Content -LiteralPath $record -Raw).Split('|')

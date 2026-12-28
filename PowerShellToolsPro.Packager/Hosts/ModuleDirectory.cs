@@ -21,16 +21,27 @@
             {
                 if (stream == null) return;
 
-                using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
+                Extract(stream, Path.GetTempPath());
+            }
+        }
+
+        internal void Extract(Stream stream, string parent)
+        {
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, true))
+            {
+                Location = Path.GetFullPath(Path.Combine(parent, Guid.NewGuid().ToString("N")));
+                CreateDirectory(Location);
+                foreach (var entry in archive.Entries)
                 {
-                    Location = Path.GetFullPath(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
-                    CreateDirectory(Location);
-                    foreach (var entry in archive.Entries)
-                    {
-                        ExtractEntry(entry);
-                    }
+                    ExtractEntry(entry);
                 }
             }
+        }
+
+        internal void MoveTo(string destination)
+        {
+            Directory.Move(Location, destination);
+            disposed = true;
         }
 
         private void ExtractEntry(ZipArchiveEntry entry)

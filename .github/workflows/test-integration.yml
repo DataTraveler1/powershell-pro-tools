@@ -1,0 +1,266 @@
+name: Build and verify the Windows session candidate and its packaged bridge
+on:
+  push:
+    branches: [test/tools07-session-vsix]
+    paths: ['.github/workflows/test-integration.yml', '.github/tests/build33/**', '.github/tests/array119/**', '.github/tests/staging/**', '.github/tests/custom-tree91/**', '.github/tests/convert-winforms/**', '.github/tests/followups/**', '.github/tests/module-cache/**', '.github/tests/Test-Net10Package.ps1', '.github/tests/module-version/**', '.github/tests/module-guid/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BATCH: 'A1,A2,A3,A5,A6,B2,combined'
+  DOTNET_CLI_UI_LANGUAGE: en-US
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  WANTED: '37287b9c-12a6-455a-a89f-a8881bd97747'
+  GALLERY: 'b19b037a-cc98-4895-8750-5be57f29616b'
+  PRODUCT_SHA: 8ddceac3414d1d61188e1c6af86fd3a785ccd661
+
+jobs:
+  windows:
+    name: Windows CI (${{ matrix.version }})
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [candidate]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for smoke tests
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: NuGet/setup-nuget@d105a947828025cd7a980103c35ba2bfae586d0f
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            6.0.x
+            10.0.x
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+      - name: Select product revision and record environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sha = if ('${{ matrix.version }}' -eq 'upstream') { $env:BASE_SHA } else { $env:PRODUCT_SHA }
+          git diff --exit-code $env:PRODUCT_SHA HEAD -- . ':!.github/'
+          'BUILD_KIND=${{ matrix.version }}' >> $env:GITHUB_ENV
+          Copy-Item -LiteralPath .github/tests/Test-Net10Package.ps1 -Destination "$env:RUNNER_TEMP/Test-Net10Package.ps1"
+          git switch --detach $sha
+          if ((git rev-parse HEAD) -ne $sha) { throw 'Wrong product checkout' }
+          git restore --source=$env:GITHUB_SHA --worktree -- .github/tests/build33 .github/tests/module-cache .github/tests/member .github/tests/module-version .github/tests/module-guid
+          $release = (Get-Content poshtools.version.txt -Raw).Trim()
+          $source = Import-PowerShellDataFile ./PowerShellToolsPro.Cmdlets/PowerShellProTools.psd1
+          if ($release -cne '2026.2.1' -or $source.ModuleVersion -cne $release) { throw 'Unexpected starting version' }
+          $expected = if ($sha -eq $env:PRODUCT_SHA) { $release } else { '2025.2.0' }
+          $reports = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/version-results"
+          "EXPECTED_VERSION=$expected" >> $env:GITHUB_ENV
+          "REPORTS=$($reports.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Root and tracked manifest $release, expecting generated module $expected"
+          git rev-parse HEAD
+          node --version
+          npm --version
+          dotnet --list-sdks
+          msbuild -version
+          nuget help | Select-Object -First 2
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) Windows image $env:ImageVersion"
+      - name: Restore the solution from scratch
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:BUILD_KIND -eq 'candidate') {
+            if (Test-Path PowerShellTools.Test/obj/project.assets.json) { throw 'Already restored' }
+            dotnet restore PowerShellTools.sln --locked-mode -v quiet
+            git diff --exit-code HEAD -- '*/packages.lock.json'
+            Write-Host 'Clean locked solution restore passed before packaging'
+          }
+          dotnet restore PowerShellTools.sln --force-evaluate -v quiet
+          if ($env:BUILD_KIND -eq 'candidate') {
+            git diff --exit-code HEAD -- '*/packages.lock.json'
+            Write-Host 'SDK reevaluation left all tracked locks unchanged'
+          }
+          nuget restore PowerShellTools.sln -NonInteractive -Verbosity quiet
+          git diff --stat -- '*/packages.lock.json'
+          if ($env:BUILD_KIND -eq 'candidate') {
+            $expected = @('PowerShellTools','PowerShellTools.2022','PowerShellTools.Test','PowerShellToolsPro.Packager.Test') | ForEach-Object { "$_/packages.lock.json" }
+            $changed = @(git diff --name-only HEAD -- '*/packages.lock.json')
+            if (Compare-Object $expected $changed) { throw 'Unexpected NuGet.exe lockfile set' }
+            foreach ($path in $expected) {
+              $before = (git show "HEAD:$path" | Out-String) | ConvertFrom-Json -AsHashtable
+              $after = Get-Content $path -Raw | ConvertFrom-Json -AsHashtable
+              foreach ($rid in 'win','win-arm64','win-x64','win-x86') {
+                $target = ".NETFramework,Version=v4.7.2/$rid"
+                if (!$after.dependencies.Contains($target)) { throw "Missing $target in $path" }
+                $after.dependencies.Remove($target)
+              }
+              if ((ConvertTo-Json $after -Compress -Depth 100) -cne (ConvertTo-Json $before -Compress -Depth 100)) { throw "Unexpected change in $path" }
+              Write-Host "Only Windows runtime sections added by NuGet.exe in $path, SHA256 $((Get-FileHash $path).Hash)"
+            }
+          }
+      - name: Check resolved packages and designer references
+        if: matrix.version == 'candidate'
+        run: |
+          ./.github/tests/build33/Test-JsonGraph.ps1
+          $test = Get-Content PowerShellTools.Test/obj/project.assets.json -Raw | ConvertFrom-Json -AsHashtable
+          if (!$test.libraries.Contains('Microsoft.PowerShell.SDK/7.1.7')) { throw 'Legacy SDK' }
+          foreach ($p in 'PowerShellProTools.Host','PowerShellProTools.Host.Tests') {
+            $hostAssets = Get-Content "$p/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+            if (!$hostAssets.libraries.Contains('Microsoft.PowerShell.SDK/7.2.3') -or !$hostAssets.libraries.Contains('System.Management.Automation/7.2.3')) { throw "Host mismatch $p" }
+          }
+          foreach ($p in 'PowerShellTools.Test','PowerShellTools','PowerShellTools.2022','PowerShellToolsPro.MsBuild') {
+            $resolved = Get-Content "$p/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+            if ($resolved.libraries.Keys -match '^Microsoft\.Build\.Tasks\.Core/') { throw "Unexpected Tasks.Core in $p" }
+            Write-Host "$p no longer resolves Microsoft.Build.Tasks.Core"
+          }
+          $files = git ls-files -- '*/packages.lock.json'
+          if (Select-String -LiteralPath $files -SimpleMatch -Pattern 'YamlDotNet','Microsoft.Build.Tasks.Core' -Quiet) { throw 'Unexpected package reference' }
+      - name: Check clean help generation before compiling the module
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PAIR = $env:BUILD_KIND
+          $env:SIDE = if ($env:BUILD_KIND -eq 'candidate') { 'after' } else { 'before' }
+          Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+          foreach ($mode in 'Continue','Stop') {
+            pwsh -NoProfile -NonInteractive -File ./.github/tests/module-version/Test-Hook.ps1 -Mode $mode
+            if ($LASTEXITCODE) { throw "Pre-build check failed under $mode" }
+          }
+          git diff --exit-code HEAD -- PowerShellToolsPro.Cmdlets/post-build.ps1 PowerShellToolsPro.Cmdlets/PowerShellProTools.psd1 PowerShellToolsPro.Cmdlets/en-US
+      - name: Run default VS Code build with a fresh npm install
+        run: |
+          Import-Module ./Build/Modules/InvokeBuild/5.14.23/InvokeBuild.psd1 -Force
+          Invoke-Build -File ./vscode/vscode.build.ps1
+      - name: Verify VS Code module versions and import the extracted module
+        run: ./.github/tests/module-version/Check-Outputs.ps1 -Kind vsix
+      - name: Verify vsix module GUID and imports
+        if: matrix.version == 'candidate'
+        run: ./.github/tests/module-guid/Check-Packages.ps1 -Kind vscode
+      - name: Verify packaged binaries and JavaScript
+        run: |
+          if ('${{ matrix.version }}' -eq 'candidate') {
+            ./.github/tests/build33/Test-JsonOutputs.ps1 -VSCode
+          }
+          Push-Location vscode/powershellprotools
+          ../../.github/tests/build33/Test-Vsix.ps1 -Control:('${{ matrix.version }}' -eq 'upstream')
+          ../../.github/tests/build33/Test-Extension.ps1 -Stage fresh -Control:('${{ matrix.version }}' -eq 'upstream')
+      - name: Upload VS Code extension
+        if: matrix.version == 'candidate'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: PowerShellTools.VSCode
+          path: vscode\powershellprotools\kit\powershellprotools-*.vsix
+
+  shipped:
+    name: Exercise PRs 227 through 231 from the downloaded VS Code package
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      TREE: all-38
+      FIX_SHA: cdbde0f12e19b6c4bdc55b15b3a3902987cfaeef
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record legacy runtime
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+      - name: Test packaged cmdlets, executable resources and tree provider
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT_SHA HEAD -- . ':!.github/'
+          $env:SOURCE_SHA = $env:REVISION = $env:PRODUCT_SHA
+          $tests = (Resolve-Path .github/tests).Path
+          $reports = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/inventory").FullName
+          $package = @(Get-ChildItem "$env:RUNNER_TEMP/shipped-input/*.vsix" -File)
+          if ($package.Count -ne 1) { throw 'Missing VS Code package' }
+          $shipped = "$env:RUNNER_TEMP/shipped"
+          [IO.Compression.ZipFile]::ExtractToDirectory($package[0].FullName,$shipped)
+          $modules = "$shipped/extension/Modules"
+          $cmdlets = "$modules/PowerShellProTools"
+          $manifest = "$cmdlets/PowerShellProTools.psd1"
+          $hostDll = "$modules/PowerShellProTools.VSCode/PowerShellProTools.VSCode.dll"
+          $bundle = "$shipped/extension/out/extension.js"
+          Get-FileHash -LiteralPath $package[0].FullName,$manifest,$hostDll,$bundle | Format-List
+          pwsh -NoProfile -NonInteractive -File "$tests/array119/Test-ArrayConfig.ps1" -ModuleRoot $cmdlets
+          pwsh -NoProfile -NonInteractive -File "$tests/convert-winforms/Test-Output.ps1" -ModulePath $manifest -ReportPath "$reports/forms.json"
+          pwsh -NoProfile -NonInteractive -File "$tests/followups/Check-FormBundle.ps1" -Manifest $manifest
+          pwsh -NoProfile -NonInteractive -File "$tests/custom-tree91/Test-Host.ps1" -Assembly $hostDll -Mode candidate -OutputPath "$reports/tree.json"
+          foreach ($runtime in 'node',$env:NODE12) {
+              & $runtime "$tests/followups/test-provider.cjs" $bundle "$reports/rows-$env:TREE.json" candidate
+          }
+          pwsh -NoProfile -NonInteractive -File "$tests/staging/Check-Staging.ps1" -ModuleRoot $cmdlets -Mode candidate -Report "$reports/staging.json"
+          pwsh -NoProfile -NonInteractive -File "$tests/staging/Check-Executable.ps1" -ModuleRoot $cmdlets -Mode candidate -Report "$reports/executables.json"
+          $exe = Get-Content "$reports/executables.json" -Raw | ConvertFrom-Json
+          if ($exe.cases.Count -ne 2 -or ($exe.cases | Where-Object { !$_.passed -or !$_.preserved })) { throw 'Missing executable verification' }
+          $array = Get-Content "$reports/staging.json" -Raw | ConvertFrom-Json -AsHashtable
+          if ($array.outcomes.Count -ne 38 -or $array.errors.Count) { throw 'Incomplete staging checks' }
+          Write-Host 'Verified downloaded VSIX modules and two embedded executable scripts'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: packaged-regressions
+          path: ${{ runner.temp }}/inventory/*.json
+          retention-days: 14
+          if-no-files-found: error
+  installed:
+    name: Exercise the extracted VSIX on ${{ matrix.extension }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0', '2026.1.2']
+    env:
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      PRODUCT: 8ddceac3414d1d61188e1c6af86fd3a785ccd661
+      CONTROL: 8ddceac3414d1d61188e1c6af86fd3a785ccd661
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+      - name: Launch unmodified packaged extension with persistence on and off
+        run: |
+          ./.github/tests/terminal/Prepare.ps1
+          ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: installed-${{ matrix.extension }}
+          path: ${{ runner.temp }}/reports/*.json*
+          retention-days: 14
+          if-no-files-found: error

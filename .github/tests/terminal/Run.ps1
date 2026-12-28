@@ -125,8 +125,8 @@ Start-Sleep -Seconds 6
     }
     if ($Mode -eq 'diagnostic') {
         $activation = $events | Where-Object event -eq activated
-        $restart = $events | Where-Object event -eq replaced
-        if ($activation.reverse -ne 'ok' -or !$restart.changed -or $restart.previous -ne 'ok' -or $restart.current -ne 'ENOENT') {
+        $diagnosticRestart = $events | Where-Object event -eq replaced
+        if ($activation.reverse -ne 'ok' -or !$diagnosticRestart.changed -or $diagnosticRestart.previous -ne 'ok' -or $diagnosticRestart.current -ne 'ENOENT') {
             throw 'Unexpected guard-only lifecycle result'
         }
     }

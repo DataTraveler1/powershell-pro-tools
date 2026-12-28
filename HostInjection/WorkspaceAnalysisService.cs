@@ -46,18 +46,21 @@ namespace PowerShellProTools.Host
 
         private void AnalyzeFile(Workspace workspace, FileInfo file)
         {
-            var text = string.Empty;
-            var retries = 0;
-            while (string.IsNullOrEmpty(text) || retries < 3)
+            string text;
+            for (int attempt = 1; ; attempt++)
             {
                 try
                 {
                     text = File.ReadAllText(file.FullName);
                     break;
                 }
-                catch
+                catch (UnauthorizedAccessException)
                 {
-                    retries++;
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt >= 3 || !file.Exists) return;
                     Thread.Sleep(100);
                 }
             }

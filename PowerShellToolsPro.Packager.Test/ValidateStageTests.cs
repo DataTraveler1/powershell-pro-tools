@@ -7,6 +7,23 @@ namespace PowerShellToolsPro.Test.Packager
 {
     public class ValidateStageTests
     {
+        [Theory]
+        [InlineData("net11.0")]
+        [InlineData("net11.0-windows")]
+        public void ShouldAcceptPowerShell77TargetsWithoutWarnings(string framework)
+        {
+            var process = new PackageProcess();
+            process.Config.Package.DotNetVersion = framework;
+            process.Config.Package.PowerShellVersion = "7.7.1";
+
+            var stage = new ValidateStage();
+            var warnings = new System.Collections.Generic.List<string>();
+            stage.OnWarningMessage += (sender, message) => warnings.Add(message);
+
+            Assert.True(stage.Execute(process, null).Success);
+            Assert.Empty(warnings);
+        }
+
         [Fact]
         public void ShouldRejectDotNetFrameworkWithPowerShellCore()
         {

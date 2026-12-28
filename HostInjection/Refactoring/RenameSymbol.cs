@@ -4,7 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Management.Automation.Language;
-using System.Text;
+using System.Text.RegularExpressions;
 
 namespace PowerShellProTools.Common.Refactoring
 {
@@ -14,152 +14,128 @@ namespace PowerShellProTools.Common.Refactoring
         {
             var results = new List<TextEdit>();
 
-            var functionName = GetFunctionNameUnderCursor(state, ast);
-            if (functionName != null)
-            {
-                var functions = ast.FindAll(m => m is FunctionDefinitionAst function && function.Name.Equals(functionName, StringComparison.OrdinalIgnoreCase), true).Cast<FunctionDefinitionAst>().ToArray();
-                if (functions.Any())
-                {
-                    foreach (var function in functions)
-                    {
-                        var definitionEdit = CreateFunctionDefinitionEdit(newName, state.FileName, function);
-                        if (definitionEdit != null)
-                        {
-                            results.Add(definitionEdit);
-                        }
-                    }
-
-                    var commands = ast.FindAll(m => m is CommandAst command && command.GetCommandName()?.Equals(functionName, StringComparison.OrdinalIgnoreCase) == true, true).Cast<CommandAst>();
-                    foreach (var command in commands)
-                    {
-                        var commandName = command.CommandElements.FirstOrDefault();
-                        if (commandName == null)
-                        {
-                            continue;
-                        }
-
-                        results.Add(new TextEdit
-                        {
-                            Content = newName,
-                            FileName = state.FileName,
-                            Type = TextEditType.Replace,
-                            Start = new TextPosition
-                            {
-                                Character = commandName.Extent.StartColumnNumber - 1,
-                                Line = commandName.Extent.StartLineNumber - 1,
-                                Index = commandName.Extent.StartOffset
-                            },
-                            End = new TextPosition
-                            {
-                                Character = commandName.Extent.EndColumnNumber - 1,
-                                Line = commandName.Extent.EndLineNumber - 1,
-                                Index = commandName.Extent.EndOffset
-                            }
-                        });
-                    }
-
-                    return results.Distinct();
-                }
-            }
-
             var variable = ast.GetAstUnderCursor<VariableExpressionAst>(state);
             if (variable != null)
             {
-                // Only the supplied document has current offsets. A matching name on disk
-                // does not establish that another script or function shares this binding.
-                var owner = variable.FindParent<FunctionDefinitionAst>();
-                var scope = (Ast)owner ?? ast;
-                var references = scope.FindAll(node => node is VariableExpressionAst candidate &&
-                    candidate.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase) &&
-                    candidate.FindParent<FunctionDefinitionAst>() == owner, true);
+                var path = variable.VariablePath.UserPath;
+                var prefix = path.Substring(0, path.LastIndexOf(':') + 1);
+                var name = VariableName(newName, prefix);
+                if (name == null) return results;
 
-                foreach (var reference in references)
+                // Only the supplied document has current offsets. An explicit script block
+                // parameter can also shadow a variable in the containing function.
+                var owner = VariableOwner(variable);
+                foreach (var reference in (owner ?? ast).FindAll(node => node is VariableExpressionAst, true).Cast<VariableExpressionAst>())
                 {
-                    results.Add(new TextEdit
-                    {
-                        Content = newName,
-                        FileName = state.FileName,
-                        Type = TextEditType.Replace,
-                        Start = new TextPosition
-                        {
-                            Character = reference.Extent.StartColumnNumber - 1,
-                            Line = reference.Extent.StartLineNumber - 1,
-                            Index = reference.Extent.StartOffset
-                        },
-                        End = new TextPosition
-                        {
-                            Character = reference.Extent.EndColumnNumber - 1,
-                            Line = reference.Extent.EndLineNumber - 1,
-                            Index = reference.Extent.EndOffset
-                        }
-                    });
+                    if (!reference.VariablePath.UserPath.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+                        VariableOwner(reference) != owner) continue;
+
+                    var replacement = reference.Splatted ? "@" + name :
+                        reference.Extent.Text.StartsWith("${", StringComparison.Ordinal) ? "${" + name + "}" : "$" + name;
+                    results.Add(Replace(state.FileName, reference.Extent, replacement));
+                }
+                return results;
+            }
+
+            var functions = ast.FindAll(node => node is FunctionDefinitionAst, true).Cast<FunctionDefinitionAst>().ToArray();
+            if (functions.Length == 0 || !IsCommandName(newName)) return results;
+
+            // Use the parser's name token so comments, line breaks and short names
+            // occurring inside the keyword cannot move the definition edit.
+            var names = FunctionNameTokens(state.Content);
+            var definition = functions.FirstOrDefault(f =>
+                names.TryGetValue(f.Extent.StartOffset, out var token) && ContainsPosition(token.Extent, state.SelectionStart));
+            var commands = ast.FindAll(node => node is CommandAst, true).Cast<CommandAst>().ToArray();
+            var functionName = definition?.Name ?? commands.FirstOrDefault(command =>
+                command.CommandElements.Count > 0 && ContainsPosition(command.CommandElements[0].Extent, state.SelectionStart))?.GetCommandName();
+            if (functionName == null) return results;
+
+            var matches = functions.Where(f => f.Name.Equals(functionName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            // Don't rename calls when a definition is ambiguous or could not be edited.
+            if (matches.Length != 1 || !names.TryGetValue(matches[0].Extent.StartOffset, out var nameToken) ||
+                !nameToken.Text.Equals(functionName, StringComparison.OrdinalIgnoreCase)) return results;
+
+            results.Add(Replace(state.FileName, nameToken.Extent, newName));
+            foreach (var command in commands)
+            {
+                if (command.GetCommandName()?.Equals(functionName, StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    results.Add(Replace(state.FileName, command.CommandElements[0].Extent, newName));
                 }
             }
 
-            return results.Distinct();
+            return results;
         }
 
-        private static string GetFunctionNameUnderCursor(TextEditorState state, Ast ast)
+        private static string VariableName(string input, string prefix)
         {
-            var function = ast.FindAll(m => m is FunctionDefinitionAst, true)
-                .Cast<FunctionDefinitionAst>()
-                .FirstOrDefault(m =>
-                {
-                    var edit = CreateFunctionDefinitionEdit(m.Name, state.FileName, m);
-                    return edit != null && ContainsPosition(edit.Start, edit.End, state.SelectionStart);
-                });
+            if (string.IsNullOrEmpty(input)) return null;
+            if (input.StartsWith("${", StringComparison.Ordinal) && input.EndsWith("}", StringComparison.Ordinal))
+                input = input.Substring(2, input.Length - 3);
+            else if (input[0] == '$' || input[0] == '@')
+                input = input.Substring(1);
 
-            if (function != null)
-            {
-                return function.Name;
-            }
-
-            var command = ast.FindAll(m => m is CommandAst, true)
-                .Cast<CommandAst>()
-                .FirstOrDefault(m =>
-                {
-                    var commandName = m.CommandElements.FirstOrDefault();
-                    return commandName != null && ContainsPosition(commandName.Extent, state.SelectionStart);
-                });
-
-            return command?.GetCommandName();
+            if (input.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) input = input.Substring(prefix.Length);
+            // Renaming a simple variable must not change scope or introduce more expressions.
+            return Regex.IsMatch(input, @"\A[\p{L}\p{Nd}_]+\z") ? prefix + input : null;
         }
 
-        private static TextEdit CreateFunctionDefinitionEdit(string newName, string fileName, FunctionDefinitionAst function)
+        private static Ast VariableOwner(VariableExpressionAst variable)
         {
-            var firstLine = function.Extent.Text.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None).FirstOrDefault();
-            if (firstLine == null)
+            for (var parent = variable.Parent; parent != null; parent = parent.Parent)
             {
-                return null;
+                if (parent is FunctionDefinitionAst) return parent;
+                if (parent is ScriptBlockAst block && block.Parent is ScriptBlockExpressionAst &&
+                    block.ParamBlock?.Parameters.Any(p => p.Name.VariablePath.UserPath.Equals(
+                        variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)) == true) return block;
             }
+            return null;
+        }
 
-            // A short name such as "f" also occurs inside the function keyword.
-            var nameIndex = 0;
-            while (nameIndex < firstLine.Length && !char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
-            while (nameIndex < firstLine.Length && char.IsWhiteSpace(firstLine[nameIndex])) nameIndex++;
-            if (!firstLine.Substring(nameIndex).StartsWith(function.Name, StringComparison.OrdinalIgnoreCase))
+        private static bool IsCommandName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            var parsed = Parser.ParseInput(name, out var tokens, out var errors);
+            return errors.Length == 0 && tokens.Length == 2 && tokens[0].Text == name &&
+                parsed.Find(node => node is CommandAst command && command.GetCommandName() == name, false) != null;
+        }
+
+        private static Dictionary<int, Token> FunctionNameTokens(string content)
+        {
+            Parser.ParseInput(content, out var tokens, out _);
+            var names = new Dictionary<int, Token>();
+            for (var i = 0; i < tokens.Length; i++)
             {
-                return null;
+                var keyword = tokens[i];
+                if (keyword.Kind != TokenKind.Function && keyword.Kind != TokenKind.Filter &&
+                    keyword.Kind != TokenKind.Workflow) continue;
+
+                var next = i + 1;
+                while (next < tokens.Length && (tokens[next].Kind == TokenKind.Comment ||
+                    tokens[next].Kind == TokenKind.NewLine || tokens[next].Kind == TokenKind.LineContinuation)) next++;
+                if (next < tokens.Length) names[keyword.Extent.StartOffset] = tokens[next];
             }
+            return names;
+        }
 
-            var startCharacter = function.Extent.StartColumnNumber - 1 + nameIndex;
-
+        private static TextEdit Replace(string fileName, IScriptExtent extent, string text)
+        {
             return new TextEdit
             {
-                Content = newName,
+                Content = text,
                 FileName = fileName,
                 Type = TextEditType.Replace,
                 Start = new TextPosition
                 {
-                    Character = startCharacter,
-                    Line = function.Extent.StartLineNumber - 1,
-                    Index = function.Extent.StartOffset + nameIndex
+                    Character = extent.StartColumnNumber - 1,
+                    Line = extent.StartLineNumber - 1,
+                    Index = extent.StartOffset
                 },
                 End = new TextPosition
                 {
-                    Character = startCharacter + function.Name.Length,
-                    Line = function.Extent.StartLineNumber - 1,
-                    Index = function.Extent.StartOffset + nameIndex + function.Name.Length
+                    Character = extent.EndColumnNumber - 1,
+                    Line = extent.EndLineNumber - 1,
+                    Index = extent.EndOffset
                 }
             };
         }
@@ -170,14 +146,6 @@ namespace PowerShellProTools.Common.Refactoring
                 extent.EndLineNumber >= position.Line + 1 &&
                 extent.StartColumnNumber <= position.Character + 1 &&
                 extent.EndColumnNumber >= position.Character + 1;
-        }
-
-        private static bool ContainsPosition(TextPosition start, TextPosition end, TextPosition position)
-        {
-            return start.Line <= position.Line &&
-                end.Line >= position.Line &&
-                start.Character <= position.Character &&
-                end.Character >= position.Character;
         }
     }
 }

@@ -32,7 +32,7 @@ async function invoke(name,method,args=[],legacy=!fixed,singleAttempt=false) {
         let result='';
         function finish() {
             clearTimeout(timer);
-            pipe.end();
+            pipe.destroy();
             try {
                 if(!legacy) assert.ok(result.endsWith('\n'));
                 resolve(JSON.parse(Buffer.from(result.trim(),'base64').toString('utf8')));
@@ -87,7 +87,20 @@ async function run(context) {
         assert.equal(connect.Data,true);
         return {name,logger};
     }
+    const noLogger=unique();
+    let waiting;
+    if(fixed) {
+        terminal.sendText("Start-PoshToolsServer -PipeName '"+noLogger+"' -Session");
+        waiting=await open(noLogger);
+        waiting.resume();
+    }
     const first=await start();
+    if(fixed) {
+        await sleep(200);
+        assert.equal(waiting.destroyed,true);
+        await assert.rejects(open(noLogger+'_log',220));
+        report('abandoned-before-logger');
+    }
     const scalar=(await invoke(first.name,'ExecutePowerShell',['$PID'])).Data;
     if(fixed) assert.equal(scalar,null);
     else assert.equal(Number(scalar),pid);

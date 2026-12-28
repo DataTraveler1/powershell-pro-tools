@@ -1,0 +1,66 @@
+name: Refresh the VS Code dependency lock in two stages
+on:
+  push:
+    branches: [test/held-npm-locks]
+permissions:
+  contents: read
+
+jobs:
+  locks:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Generate locks without running package scripts
+        shell: pwsh
+        working-directory: vscode/powershellprotools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD^) -cne 'cb184179371ea9d60dafd63c28871a69f32aae9a') { throw 'Check the base revision' }
+          node --version
+          npm --version
+          $old = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $before = Get-Content package.json -Raw | ConvertFrom-Json -AsHashtable
+          $manifest = (Resolve-Path package.json).Path
+          $json = [IO.File]::ReadAllText($manifest)
+          foreach ($batch in 'a1','a5') {
+            if ($batch -eq 'a1') {
+              $json = $json -creplace '(?m)^        "(extract-zip|moment|node-fetch|uuid)": "[^"]+",\r?\n', ''
+              $absent = @('extract-zip','moment','node-fetch','uuid','debug','ms','axios','json-rpc2')
+            } else {
+              $json = $json.Replace('"cheerio": "1.0.0-rc.2"', '"parse5": "3.0.3"')
+              $absent += @('cheerio','css-select','nth-check','css-what','lodash')
+            }
+            [IO.File]::WriteAllText($manifest,$json)
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            $p = Get-Content package.json -Raw | ConvertFrom-Json -AsHashtable
+            $l = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+            if (($p.scripts | ConvertTo-Json) -cne ($before.scripts | ConvertTo-Json)) { throw 'Scripts changed' }
+            foreach ($name in $absent) {
+              if ($p.dependencies.Contains($name) -or $l.packages.Keys -match ('(^|/)node_modules/' + [regex]::Escape($name) + '$')) { throw "Still installed: $name" }
+            }
+            foreach ($key in $l.packages.Keys) {
+              if (!$key) { continue }
+              if (!$old.packages.Contains($key) -or $l.packages[$key].version -cne $old.packages[$key].version -or $l.packages[$key].integrity -cne $old.packages[$key].integrity) { throw "Unexpected version or integrity change: $key" }
+            }
+            $removed = $old.packages.Keys | Where-Object { !$l.packages.Contains($_) }
+            Write-Host "$batch removed $($removed.Count) of $($old.packages.Count) lock entries: $($removed -join ' ')"
+            $directory = New-Item -ItemType Directory -Path "../../npm-graph/$batch" -Force
+            Copy-Item -LiteralPath package.json,package-lock.json -Destination $directory.FullName
+            Get-FileHash package.json,package-lock.json | Format-List
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-graph
+          path: npm-graph/
+          retention-days: 14
+          if-no-files-found: error

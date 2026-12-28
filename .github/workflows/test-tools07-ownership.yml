@@ -1,4 +1,4 @@
-name: Observe cleanup ownership across same-size replacements
+name: Verify packager file ownership
 on:
   push:
     branches: [test/tools07-ownership-replacement]
@@ -7,7 +7,7 @@ permissions:
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
   SIGNING_CODE: 'false'
-  SOURCE: 3e43532af33065c1bd0a8b8c4ae03e42d9bc60e6
+  SOURCE: 8970fe4ae81b4680e0a91104ddc5e0eecf52baa4
 jobs:
   stage:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
@@ -21,12 +21,32 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify isolated product checkout
+      - name: Verify product, clean locked restore and build
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           git diff --exit-code $env:SOURCE HEAD -- . ':!.github/tests/ownership/' ':!.github/workflows/test-tools07-ownership.yml'
           git worktree add --detach "$env:RUNNER_TEMP/product" $env:SOURCE
           Set-Location "$env:RUNNER_TEMP/product/PowerShellToolsPro.Packager"
           if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Unexpected product head' }
-      - name: Check cleanup decisions through a recording file double
-        run: ./.github/tests/ownership/Replacement.ps1
+          dotnet restore --locked-mode
+          git diff --exit-code -- packages.lock.json
+          dotnet build -c Release --no-restore -p:SignAssembly=false
+      - name: Verify preservation across same-size replacements
+        run: ./.github/tests/ownership/Replacement.ps1 -Protect
+      - name: Check output ownership without invoking external build tools
+        run: ./.github/tests/ownership/Cmdlets.ps1
+      - name: Check isolated host cache failures and retry with local data only
+        run: ./.github/tests/ownership/Cache.ps1
+      - name: Compare simultaneous tool workspaces without running external tools
+        run: ./.github/tests/ownership/Tool.ps1
+      - name: Exercise isolated staging contracts
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zip = Join-Path $env:RUNNER_TEMP 'PowerShell-7.7.1-win-x64.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip' -OutFile $zip -MaximumRetryCount 2
+          $sha = (Get-FileHash -LiteralPath $zip).Hash
+          if ($sha -ne '8f4c3878c8da9a5a599c23294fd585ab3c4269a4ec140cf18b7904cdca132a48') { throw "Unexpected PowerShell ZIP $sha" }
+          "PowerShell 7.7.1 x64 verified $sha"
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$env:RUNNER_TEMP/pwsh771")
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -Version
+          & "$env:RUNNER_TEMP/pwsh771/pwsh.exe" -NoProfile -NonInteractive -File ./.github/tests/ownership/Check.ps1

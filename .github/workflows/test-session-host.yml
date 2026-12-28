@@ -19,7 +19,7 @@ jobs:
           - revision: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
             label: original
             fixed: 'no'
-          - revision: d31ca36a36499afc1dfbac40c30847a0765d64c3
+          - revision: 4218976ba85a7000dcced7454df82a54195daaff
             label: candidate
             fixed: 'yes'
     env:
@@ -42,7 +42,7 @@ jobs:
       - name: Test real PowerShell session and pipes
         run: ./.github/tests/session-host/Run.ps1
       - name: Run locked host regression tests
-        if: matrix.fixed == 'yes'
+        if: always() && matrix.fixed == 'yes'
         run: |
           $PSNativeCommandUseErrorActionPreference=$true
           Set-Location "$env:RUNNER_TEMP/source"

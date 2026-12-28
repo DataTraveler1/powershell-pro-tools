@@ -9,6 +9,7 @@ const config=require('./case.json');
 const unique=()=>randomBytes(16).toString('hex');
 const endpoint=name=>'\\\\.\\pipe\\'+name;
 const report=(event,detail={})=>fs.appendFileSync(config.report,JSON.stringify({event,...detail})+'\n');
+const attempts=[];
 const fixed=process.env.PPT_FIXED==='yes';
 async function open(name,ms=10000) {
     const deadline=Date.now()+ms;
@@ -20,12 +21,12 @@ async function open(name,ms=10000) {
                 pipe.on('error', reject);
                 pipe.once('connect',()=>resolve(pipe));
             });
-        } catch(error) {last=error; await sleep(40);}
+        } catch(error) {last=error; attempts.push(error.code); if(!ms)throw error; await sleep(40);}
     } while(Date.now()<deadline);
     throw Error('Cannot open '+name+' '+last.code);
 }
-async function invoke(name,method,args=[],legacy=!fixed) {
-    const pipe=await open(name);
+async function invoke(name,method,args=[],legacy=!fixed,singleAttempt=false) {
+    const pipe=await open(name,singleAttempt?0:10000);
     return new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>{pipe.destroy();reject(Error('Deadline: '+method));},30000);
         let result='';
@@ -106,7 +107,7 @@ async function run(context) {
         }
         return;
     }
-    await checkSession(first,start,owner,reverse);
+    await checkSession(first,start,owner,reverse,terminal);
 }
 exports.activate=function(context) {
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='DataTraveler1/powershell-pro-tools')return;
@@ -114,7 +115,7 @@ exports.activate=function(context) {
         .finally(()=>void vscode.commands.executeCommand('workbench.action.quit'));
 };
 
-async function checkSession(first,start,owner,reverse) {
+async function checkSession(first,start,owner,reverse,contextTerminal) {
     const request=(item,ch=unique(),pid=owner.pid)=>invoke(item.name,'ConfirmSession',[pid,ch]);
     async function reject(item,label,challenge,pid) {
         const before=Date.now();
@@ -166,11 +167,45 @@ async function checkSession(first,start,owner,reverse) {
     }
     await check(first,'connected');
     await check(first,'reconfirmed');
+    async function burst(item,singleAttempt) {
+        attempts.length=0;
+        const started=Date.now();
+        const requests=Array.from({length:12},(_,i)=>invoke(item.name,'ExecutePowerShell',['[string]'+(i+100)],false,singleAttempt));
+        const outcomes=await Promise.allSettled(requests);
+        let ok=0;
+        const errors=[];
+        for(let i=0;i<outcomes.length;i++) {
+            const o=outcomes[i];
+            if(o.status==='fulfilled'&&o.value.Data===String(i+100)&&!o.value.Error) ok++;
+            else errors.push(o.status==='rejected'?o.reason.message:'wrong reply');
+        }
+        report('burst',{singleAttempt,ok,errors,attempts:attempts.reduce((o,k)=>{o[k]=(o[k]||0)+1;return o},{}),elapsed:Date.now()-started});
+        if(!singleAttempt) assert.equal(ok,12);
+    }
+    await burst(first,true);
+    await burst(first,false);
+
+    const output=process.env.RUNNER_TEMP.replaceAll("'","''")+'/actual-runspace.txt';
+    const marker=await invoke(first.name,'ExecutePowerShellMainRunspace',["[IO.File]::WriteAllText('"+output+"',[runspace]::DefaultRunspace.InstanceId.ToString())"]);
+    assert.ok(!marker.Error,marker.Error);
+    assert.equal(fs.readFileSync(output,'utf8'),owner.instance);
+    report('scheduler-target');
+    const add="$global:ExtraProbe = [runspacefactory]::CreateRunspace($Host); $global:ExtraProbe.Open()";
+    const remove="$global:ExtraProbe.Dispose(); Remove-Variable ExtraProbe -Scope Global";
+    assert.ok(!(await invoke(first.name,'ExecutePowerShellMainRunspace',[add])).Error);
+    await reject(first,'ambiguous-runspaces');
+    contextTerminal.sendText(remove);
+    await sleep(2000);
+    await check(first,'unambiguous');
     const next=await start();
     await closed(first);
     await check(next,'replaced');
+    const abandoned=await open(next.name);
+    abandoned.write('incomplete');
+    await sleep(100);
     next.logger.destroy();
     await closed(next);
+    assert.ok(abandoned.destroyed);
     report('retired-on-logger-disconnect');
     const last=await start();
     await check(last,'restarted');

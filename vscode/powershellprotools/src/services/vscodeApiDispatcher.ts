@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { randomBytes } from 'crypto';
 import { Container } from '../container';
 import { vscodeApiMetadata } from '../generated/vscodeApiMetadata';
 
@@ -7,6 +8,7 @@ type Operation = 'get' | 'invoke' | 'construct' | 'release';
 interface ApiTarget {
     path?: string[];
     handle?: number;
+    handleScope?: string;
     typeName?: string;
 }
 
@@ -14,6 +16,7 @@ interface ApiArgument {
     kind: 'null' | 'primitive' | 'target' | 'value';
     value?: any;
     handle?: number;
+    handleScope?: string;
     path?: string[];
 }
 
@@ -30,6 +33,7 @@ interface ApiResult {
     kind: 'primitive' | 'array' | 'handle' | 'null' | 'undefined';
     value?: any;
     handle?: number;
+    handleScope?: string;
     typeName?: string;
     items?: ApiResult[];
 }
@@ -42,6 +46,8 @@ interface ApiResponse {
 }
 
 export class VSCodeApiDispatcher {
+    // A PowerShell proxy can outlive the dispatcher that issued its numeric handle.
+    private readonly handleScope = randomBytes(16).toString('hex');
     private handles: Map<number, any> = new Map<number, any>();
     private nextHandle = 1;
 
@@ -84,11 +90,13 @@ export class VSCodeApiDispatcher {
             kind: result.kind,
             value: result.value,
             handle: result.handle,
+            handleScope: result.handleScope,
             typeName: result.typeName,
             items: result.items,
             Kind: result.kind,
             Value: result.value,
             Handle: result.handle,
+            HandleScope: result.handleScope,
             TypeName: result.typeName,
             Items: result.items ? result.items.map(item => this.createPascalResult(item)) : undefined
         };
@@ -96,8 +104,8 @@ export class VSCodeApiDispatcher {
 
     private async execute(request: ApiRequest): Promise<any> {
         if (request.operation === 'release') {
-            if (request.target && request.target.handle) {
-                this.handles.delete(request.target.handle);
+            if (request.target?.handle != null) {
+                this.handles.delete(this.resolveHandle(request.target));
             }
 
             return null;
@@ -134,17 +142,23 @@ export class VSCodeApiDispatcher {
         }
     }
 
+    private resolveHandle(target: ApiTarget): number {
+        if (target.handleScope !== this.handleScope) {
+            throw new Error('Stale VS Code API object handle. Obtain a new reference from the current session.');
+        }
+        if (!this.handles.has(target.handle)) {
+            throw new Error(`Unknown VS Code API object handle: ${target.handle}`);
+        }
+        return target.handle;
+    }
+
     private resolveTarget(target?: ApiTarget): any {
         if (!target) {
             return vscode;
         }
 
-        if (target.handle) {
-            if (!this.handles.has(target.handle)) {
-                throw new Error(`Unknown VS Code API object handle: ${target.handle}`);
-            }
-
-            return this.handles.get(target.handle);
+        if (target.handle != null || target.handleScope != null) {
+            return this.handles.get(this.resolveHandle(target));
         }
 
         let current: any = vscode;
@@ -167,6 +181,7 @@ export class VSCodeApiDispatcher {
         if (argument.kind === 'target') {
             return this.resolveTarget({
                 handle: argument.handle,
+                handleScope: argument.handleScope,
                 path: argument.path
             });
         }
@@ -202,6 +217,7 @@ export class VSCodeApiDispatcher {
         return {
             kind: 'handle',
             handle: this.createHandle(value),
+            handleScope: this.handleScope,
             typeName: this.getTypeName(value)
         };
     }

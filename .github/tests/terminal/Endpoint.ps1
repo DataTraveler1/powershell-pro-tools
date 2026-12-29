@@ -15,11 +15,14 @@ try {
     docker cp "$PSScriptRoot/Server.ps1" pptw:C:\Server.ps1
     $secret | docker exec -i pptw powershell.exe -NoLogo -NoProfile -NonInteractive -File C:\Server.ps1 -Address $address
     docker cp pptw:C:\leaf.cer "$fixture/leaf.cer"
-    $leaf = Import-Certificate -FilePath "$fixture/leaf.cer" -CertStoreLocation Cert:\CurrentUser\Root
+    # Trust this short-lived, non-CA public leaf only on this ephemeral Windows runner.
+    $leaf = Import-Certificate -FilePath "$fixture/leaf.cer" -CertStoreLocation Cert:\LocalMachine\Root
+    if ($leaf.HasPrivateKey -or $leaf.Subject -ne "CN=$address") { throw 'Unexpected server certificate' }
+    Write-Host 'Verified container certificate identity'
     $cred = [PSCredential]::new('PPTW\ProbeRemote',(ConvertTo-SecureString $secret -AsPlainText -Force))
     $cred | Export-Clixml -Path "$fixture/user.xml"
     $address | Set-Content "$fixture/ip.txt"
-    $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell
+    $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 24000)
     try {
         $remote = Invoke-Command -Session $session { [pscustomobject]@{ name=$env:COMPUTERNAME; pid=$PID; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
         $uri = $session.Runspace.ConnectionInfo.ConnectionUri
@@ -30,9 +33,9 @@ try {
             connection=$session.Runspace.ConnectionInfo.GetType().Name
         } | ConvertTo-Json | Tee-Object "$root/reports/endpoint.json"
     } finally { Remove-PSSession $session }
-    if (Test-Path "$PSScriptRoot/Run.ps1") { & "$PSScriptRoot/Run.ps1" }
+    & "$PSScriptRoot/Run.ps1"
 } finally {
     if ($container) { docker rm -f pptw }
-    if ($leaf) { Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$($leaf.Thumbprint)" }
+    if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($leaf.Thumbprint)" }
     if (Test-Path "$fixture/user.xml") { Remove-Item -LiteralPath "$fixture/user.xml" }
 }

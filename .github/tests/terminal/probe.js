@@ -144,57 +144,70 @@ async function run(context) {
     };
     await acquire();
     const first=await child(1);
-    const pin=async i=>{
-        step='pin '+i;
-        check(tab()==='A','pin editor');
+    const pin=async (record,editor)=>{
+        step='pin '+editor;
+        check(tab()===editor,'pin editor');
         let ended=false, problem;
         const action=cmd('poshProTools.pinSession').then(()=>ended=true,e=>{problem=e; ended=true;});
-        // One SSH option. Use the workbench's real picker on the disposable runner.
-        for(let n=0;n<12 && !ended;n++) {
-            await pause(n===0?900:300);
-            if(!ended) await cmd('workbench.action.acceptSelectedQuickOpenItem');
-        }
+        await pause(1700);
+        check(!ended && /^[A-Za-z]+$/.test(record.name),'picker');
+        // Enter only the fixture label, then verify the actual session selected.
+        await vscode.commands.executeCommand('type',{text:record.name});
+        await pause(400);
+        await cmd('workbench.action.acceptSelectedQuickOpenItem');
         await action;
         if(problem)throw problem;
-        await pause(500);
-        check(await markerPid('pin'+i)===first.childPid,'pin did not reach the selected child');
+        await pause(600);
+        check(await markerPid('pin-'+editor)===record.childPid,'unexpected pin destination');
     };
-    let expected, actual;
-    await pin(1);
-    if (scenario==='single') {
-        await select(b);
-        await pause(2400);
-        check(await markerPid('away')===pid,'unexpected destination after switching away');
-        await select(a);
-        await pause(2800);
-        expected=first.childPid;
-        actual=await markerPid('return');
-    } else {
-        if (scenario==='unpin') {
+    await pin(first,'A');
+    await select(b);
+    await pause(1600);
+    check(await markerPid('first-switch')===pid,'expected local before second pin');
+    const second=await child(2);
+    check(first.sessionRunspace!==second.sessionRunspace && first.childPid!==second.childPid && first.serverRunspace!==second.serverRunspace && first.socket.peerPort!==second.socket.peerPort,'duplicate session');
+    await pin(second,'B');
+    await select(a);
+    await pause(2200);
+    check(await markerPid('return-A')===first.childPid,'expected first pin on return to A');
+    const regular=scenario==='ordinary-pair';
+    const retained=scenario==='same-pair';
+    let target=first;
+    if (!regular) {
+        if (scenario==='explicit-pair') await cmd('poshProTools.exitSession');
+        else await send('Exit-PSSession');
+        await pause(1000);
+        check(await markerPid('after-exit')===pid,'manual exit');
+        if (scenario==='different-pair') target=await child(3);
+        const verify=path.join(__dirname,'known.txt');
+        await send("[IO.File]::WriteAllText("+quote(verify)+",(Get-PSSession -Id "+target.sessionId+").Runspace.InstanceId.ToString())");
+        check(await until(()=>exists(verify),10000) && fs.readFileSync(verify,'utf8')===target.sessionRunspace,'changed session before manual entry');
+        report('confirmed',{id:target.sessionId,instance:target.sessionRunspace,same:target===first});
+        await pause(300);
+        await send('Enter-PSSession -Id '+target.sessionId);
+        await pause(1400);
+        check(await markerPid('manual')===target.childPid,'manual entry');
+        if (scenario==='unpin-pair') {
             await cmd('poshProTools.unpinSession');
             await pause(600);
-            check(await markerPid('after-unpin')===first.childPid,'unpin must leave the current prompt intact');
+            check(await markerPid('after-unpin')===target.childPid,'unpin disturbed active session');
         }
-        await send('Exit-PSSession');
-        await pause(1200);
-        check(await markerPid('before-manual')===pid,'local before manual');
-        const manual=scenario==='foreign'?await child(2):first;
-        if(scenario==='foreign') check(first.sessionRunspace!==manual.sessionRunspace && first.childPid!==manual.childPid,'distinct manual target');
-        report('manual-target',{sessionId:manual.sessionId,sessionRunspace:manual.sessionRunspace,same:manual===first});
-        await send('Enter-PSSession -Id '+manual.sessionId);
-        await pause(1500);
-        check(await markerPid('manual')===manual.childPid,'manual enter');
-        await select(b);
-        await pause(3000);
-        expected=manual.childPid;
-        actual=await markerPid('manual-after-switch');
     }
+    await select(b);
+    await pause(2000);
+    const after=await markerPid('after-switch');
+    await pause(1400);
+    const later=await markerPid('after-settle');
+    const expected=regular?second.childPid:target.childPid;
     const connected=await reverse(pid)==='ok';
-    report('result',{scenario,expected,actual,tab:tab(),matched:actual===expected,connected});
-    check(connected,'lost endpoints');
-    check(tab()===(scenario==='single'?'A':'B'),'final tab');
-    if (scenario!=='same') check(actual===expected,'unexpected control destination');
-    report('done');
+    const stable=after===later;
+    const matched=after===expected;
+    report('result',{scenario,expected,actual:after,later,stable,matched,connected,retained,
+        disposition:after===pid?'local':after===first.childPid?'child-A':after===second.childPid?'child-B':'child-C'});
+    check(connected && stable && tab()==='B','unreliable observation');
+    check(after===second.childPid || after===target.childPid,'unknown prompt');
+    if(!retained)check(matched,'control destination');
+    report('done',{measured:true,matched});
 }
 exports.activate = context=>{
     if(process.platform!=='win32' || process.env.GITHUB_ACTIONS!=='true' ||

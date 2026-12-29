@@ -11,6 +11,8 @@ try {
     }
     $global:ProbeSshSession = New-PSSession -HostName '127.0.0.1' -Port $endpoint.port -UserName 'ppt' -KeyFilePath "$dir/client" -Subsystem 'powershell' -Options $opts -ConnectingTimeout 18000
     $p = $global:ProbeSshSession
+    $p.Name = @('unused','Moon','River','Sand')[$Index]
+    $result.name = $p.Name
     $result.initialState = [string]$p.State
     $result.sessionId = $p.Id
     $result.sessionRunspace = $p.Runspace.InstanceId.ToString()

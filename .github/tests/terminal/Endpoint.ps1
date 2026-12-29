@@ -22,7 +22,7 @@ try {
     $cred = [PSCredential]::new('PPTW\ProbeRemote',(ConvertTo-SecureString $secret -AsPlainText -Force))
     $cred | Export-Clixml -Path "$fixture/user.xml"
     $address | Set-Content "$fixture/ip.txt"
-    docker exec --user ProbeRemote pptw powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'Write-Host $env:USERNAME; Test-Path $env:USERPROFILE; Test-Path C:\Windows\System32\wsmprovhost.exe'
+
     Test-WSMan -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred
     $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName ProbeShell -SessionOption (New-PSSessionOption -OpenTimeout 24000 -NoMachineProfile)
     try {
@@ -38,7 +38,7 @@ try {
     if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
 } catch {
     if ($container) {
-        docker exec pptw powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WinRM/Operational'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{Id=`$_.Id; Account=`$_.Properties[5].Value; LogonType=`$_.Properties[8].Value } }; exit 0"
+        docker exec pptw powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WinRM/Operational'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; exit 0"
     }
     throw
 } finally {

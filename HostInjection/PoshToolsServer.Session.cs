@@ -211,6 +211,18 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
         {
             if (_sessionScheduler == null) throw new InvalidOperationException("A live editor session is required.");
 
+            // A session number can be reused. The version argument carries the
+            // selected runspace identity for session operations. Only an explicit
+            // user exit has no target.
+            Guid? expectedSession = null;
+            if (operation == "Enter" || operation == "RemoveSession" ||
+                (operation == "Exit" && (!string.IsNullOrEmpty(value) || !string.IsNullOrEmpty(version))))
+            {
+                if (!Guid.TryParseExact(version, "D", out var instanceId) || instanceId == Guid.Empty)
+                    throw new InvalidOperationException("A PowerShell session instance ID is required.");
+                expectedSession = instanceId;
+            }
+
             // Bound time in both queues (pipe and PSES). Cancel only a waiting
             // operation. Once started, packaging or a job can legitimately run longer.
             var remaining = expires - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -220,12 +232,22 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
                 pending.CancelAfter((int)remaining);
                 var command = new PSCommand().AddScript(@"
 param($operation, $value, $version)
-switch -Exact ($operation) {
+if ($operation -in 'Enter', 'RemoveSession') {
+    $selected = Microsoft.PowerShell.Core\Get-PSSession -Id ([int]$value) -ErrorAction Stop
+    if (!$selected -or $selected.Runspace.InstanceId -ne [guid]$version) {
+        throw 'The selected PowerShell session has changed.'
+    }
+}
+switch -Exact -CaseSensitive ($operation) {
     'ReceiveJob' { Receive-Job -Id ([int]$value) | Out-Default }
     'DebugJob' { Debug-Job -Id ([int]$value) | Out-Default }
     'Package' { Merge-Script -ConfigFile $value -Verbose | Out-Default }
     'Update' { Update-Module -Name $value -RequiredVersion $version -ErrorAction Stop | Out-Default }
-    'Enter' { Enter-PSSession -Id ([int]$value) -ErrorAction Stop }
+    'Enter' { Microsoft.PowerShell.Core\Enter-PSSession -Session $selected -ErrorAction Stop }
+    'RemoveSession' {
+        Microsoft.PowerShell.Core\Remove-PSSession -Session $selected -ErrorAction Stop
+        'Removed'
+    }
     'History' {
         $line = ''
         $cursor = 0
@@ -236,7 +258,9 @@ switch -Exact ($operation) {
     default { throw 'Unsupported editor command.' }
 }
 ", true).AddArgument(operation).AddArgument(value).AddArgument(version);
-                _sessionScheduler.Invoke(command, pending.Token, operation, pending, expires);
+                var result = _sessionScheduler.Invoke(command, pending.Token, operation, pending, expires, expectedSession);
+                if (operation == "RemoveSession" && (result?.Count != 1 || result[0]?.ToString() != "Removed"))
+                    throw new InvalidOperationException("PowerShell did not confirm session removal.");
             }
         }
 

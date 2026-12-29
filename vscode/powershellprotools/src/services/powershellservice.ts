@@ -631,20 +631,33 @@ export class PowerShellService {
     }
 
     async GetSessions(): Promise<Array<Session>> {
-        var result = await this.invokeMethod("GetSessions", []);
-        return result.Data;
+        const connection = this.sessionId;
+        const result = await this.invokeMethod("GetSessions", []);
+        if (result.Error || !Array.isArray(result.Data)) {
+            Container.Log("PowerShell session discovery failed. " + result.Error);
+            throw new Error("Could not list sessions. Return to the local PowerShell session and try again.");
+        }
+        return result.Data.map((session: Session) => ({ ...session, ConnectionId: connection }));
     }
 
-    async EnterSession(id: number): Promise<void> {
-        await this.editorCommand("Enter", id);
+    private async sessionCommand(operation: "Enter" | "Exit" | "RemoveSession", session: Session) {
+        if (!session?.InstanceId || !Number.isSafeInteger(session.Id) || session.ConnectionId !== this.sessionId) {
+            throw new Error("PowerShell session changed. Refresh the session list and select the session again.");
+        }
+        await this.editorCommand(operation, session.Id, session.InstanceId);
     }
 
-    async ExitSession(): Promise<void> {
+    async EnterSession(session: Session): Promise<void> {
+        await this.sessionCommand("Enter", session);
+    }
+
+    async ExitSession(owned?: Session): Promise<void> {
+        if (owned !== undefined) return this.sessionCommand("Exit", owned);
         await this.editorCommand("Exit");
     }
 
-    async RemoveSession(id: number): Promise<void> {
-        await this.invokeMethod("RemoveSession", [id]);
+    async RemoveSession(session: Session): Promise<void> {
+        await this.sessionCommand("RemoveSession", session);
     }
 
     async GetJobs(): Promise<Array<Job>> {

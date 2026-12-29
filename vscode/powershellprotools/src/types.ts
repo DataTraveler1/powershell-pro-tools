@@ -152,6 +152,8 @@ export class CustomTreeView {
 export class Session {
     Name: string;
     Id: number;
+    InstanceId: string;
+    ConnectionId: number;
     ComputerName: string;
 }
 

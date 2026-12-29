@@ -36,6 +36,7 @@ export class PowerShellService {
     readonly onDidChangeConnection = this.connectionChanged.event;
     private deferred = false;
     private wakeup: ReturnType<typeof setTimeout>;
+    sessionRouting?: "switching" | "failed";
 
     get pipeName() { return this.transport?.name; }
     get sessionId() { return this.generation; }
@@ -699,9 +700,22 @@ export class PowerShellService {
         await this.editorCommand("History", text);
     }
 
+    // Never defer user input for delivery to a later prompt. Other terminals
+    // are independent of the PowerShell extension's session routing.
+    checkPrompt(terminal?: vscode.Terminal) {
+        if (terminal && terminal !== this.session?.terminal) return;
+        if (this.sessionRouting === "switching") {
+            throw new Error("Wait for the PowerShell session switch to finish, then try again.");
+        }
+        if (this.sessionRouting === "failed") {
+            throw new Error("Check the PowerShell console and select a session before sending commands.");
+        }
+    }
+
     private async editorCommand(operation: string, value: string | number = "", version = "") {
         if (!this.processId) throw new Error("PowerShell Pro Tools is not connected.");
         if (this.debugging) throw new Error("Wait for PowerShell debugging to finish.");
+        if (operation !== "Enter" && operation !== "Exit") this.checkPrompt();
         const args = [operation, value, version, Date.now() + 10000];
         const result = await this.invokeMethod("ExecuteEditorCommand", args, false);
         if (result.Error) {

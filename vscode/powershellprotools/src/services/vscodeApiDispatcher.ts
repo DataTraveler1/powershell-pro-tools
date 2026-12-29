@@ -130,6 +130,7 @@ export class VSCodeApiDispatcher {
                     throw new Error(`VS Code API member is not invokable: ${request.member}`);
                 }
 
+                if (request.member === 'sendText') Container.PowerShellService.checkPrompt(target);
                 return target[request.member](...args);
             case 'construct':
                 if (typeof target !== 'function') {

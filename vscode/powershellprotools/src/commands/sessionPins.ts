@@ -7,6 +7,8 @@ export class SessionPins implements vscode.Disposable {
     private readonly listeners: vscode.Disposable[];
     private owner?: { file: string, session: Session };
     private pending = Promise.resolve();
+    private switching = 0;
+    private failed = false;
     private selection = 0;
     private disposed = false;
 
@@ -30,12 +32,27 @@ export class SessionPins implements vscode.Disposable {
 
     private release() {
         this.owner = undefined;
-        this.show();
+        this.refresh();
+    }
+
+    private refresh() {
+        this.service.sessionRouting = this.switching ? "switching" : this.failed ? "failed" : undefined;
+        this.show(this.owned);
+    }
+
+    // A successful session picker query is executed on the local editor runspace.
+    confirmLocal() {
+        if (!this.switching && !this.owner && this.failed) {
+            this.failed = false;
+            this.refresh();
+        }
     }
 
     private reset() {
         ++this.selection;
         this.pins.clear();
+        this.switching = 0;
+        this.failed = false;
         this.release();
         this.pending = Promise.resolve();
     }
@@ -48,11 +65,30 @@ export class SessionPins implements vscode.Disposable {
 
     // Explicit actions share the queue with navigation. A failed operation rejects
     // its own caller without blocking future work or replaying the failed command.
-    private enqueue(action: (valid: () => boolean) => Promise<void>): Promise<void> {
+    private enqueue(action: (valid: () => boolean) => Promise<boolean | void>, routing = false): Promise<void> {
         const generation = this.service.sessionId;
         const valid = () => !this.disposed && this.service.sessionId === generation && !!this.service.processId;
-        const operation = this.pending.then(() => {
-            if (valid()) return action(valid);
+        // Mark the prompt synchronously, before a command can overtake this
+        // editor event. Keep the guard across both legs and superseding events.
+        if (!valid()) return Promise.resolve();
+        if (routing) {
+            ++this.switching;
+            this.refresh();
+        }
+        const operation = this.pending.then(async () => {
+            if (!valid()) return;
+            try {
+                const confirmed = await action(valid);
+                if (confirmed && valid()) this.failed = false;
+            } catch (error) {
+                if (routing && valid()) this.failed = true;
+                throw error;
+            } finally {
+                if (routing && valid()) {
+                    --this.switching;
+                    this.refresh();
+                }
+            }
         });
         this.pending = operation.catch(() => {});
         return operation;
@@ -69,12 +105,13 @@ export class SessionPins implements vscode.Disposable {
     private route(editor: vscode.TextEditor, selected?: Session) {
         const revision = this.selection;
         const file = editor.document.uri.toString();
+        if (!selected && !this.owned && !this.switching && !this.pins.has(file)) return Promise.resolve();
         return this.enqueue(async valid => {
             const current = () => valid() && revision === this.selection && vscode.window.activeTextEditor === editor;
-            if (!current()) return;
+            if (!current() || (this.failed && !selected)) return;
             const target = selected || this.pins.get(file);
             if (this.owned) await this.leaveOwned();
-            if (!target || !current()) return;
+            if (!target || !current()) return true;
 
             try {
                 await this.service.EnterSession(target);
@@ -87,8 +124,8 @@ export class SessionPins implements vscode.Disposable {
             // so the latest queued selection can unwind this exact child.
             this.owner = { file, session: target };
             this.pins.set(file, target);
-            if (current()) this.show(target);
-        });
+            return true;
+        }, true);
     }
 
     pin(editor: vscode.TextEditor, session: Session) {
@@ -109,15 +146,18 @@ export class SessionPins implements vscode.Disposable {
         return this.enqueue(async valid => {
             // An old session-tree item cannot displace a current pin.
             if (this.owned && session.ConnectionId === this.service.sessionId) await this.leaveOwned();
-            if (valid()) await this.service.EnterSession(session);
-        });
+            if (!valid()) return;
+            await this.service.EnterSession(session);
+            return true;
+        }, true);
     }
 
     exit() {
         return this.enqueue(async valid => {
             await this.service.ExitSession();
             if (valid()) this.release();
-        });
+            return true;
+        }, true);
     }
 
     remove(session: Session) {

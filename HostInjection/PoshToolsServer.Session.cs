@@ -25,12 +25,15 @@ namespace PowerShellToolsPro
         private bool _sessionReady;
         private bool _retire;
 
-        internal static void StartSession(string pipeName, Runspace editorRunspace)
+        private bool _initializeEditor;
+
+        internal static void StartSession(string pipeName, Runspace editorRunspace, bool initializeEditor = false)
         {
             if (string.IsNullOrWhiteSpace(pipeName)) throw new ArgumentException("Missing session pipe name.");
             var instance = new PoshToolsServer
             {
                 _editorRunspace = editorRunspace,
+                _initializeEditor = initializeEditor,
                 _sessionLifetime = new CancellationTokenSource(45000)
             };
 
@@ -176,10 +179,25 @@ Get-Runspace | Where-Object {
             _sessionScheduler = new IntelliSenseManager.Scheduler(_editorRunspace, _sessionLifetime.Token);
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
             {
-                timeout.CancelAfter(8000);
+                timeout.CancelAfter(20000);
                 var actual = _sessionScheduler.Invoke("[Runspace]::DefaultRunspace.InstanceId.ToString()", timeout.Token);
                 if (actual.Count != 1 || actual[0].ToString() != _editorRunspace.InstanceId.ToString())
                     throw new InvalidOperationException("The editor scheduler did not reach the starting runspace.");
+
+                if (_initializeEditor)
+                {
+                    var tools = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(manifest), "..",
+                        "PowerShellProTools", "PowerShellProTools.psd1"));
+                    var load = new PSCommand().AddScript(@"
+param($expected, $bridge, $tools)
+if ([Runspace]::DefaultRunspace.InstanceId -ne $expected -or $Host.Name -ne 'Visual Studio Code Host') {
+    throw 'PowerShell editor runspace changed during startup.'
+}
+Microsoft.PowerShell.Core\Import-Module -Name $bridge -Global -ErrorAction Stop
+Microsoft.PowerShell.Core\Import-Module -Name $tools -Global -ErrorAction Stop
+", true).AddArgument(_editorRunspace.InstanceId).AddArgument(manifest).AddArgument(tools);
+                    _sessionScheduler.Invoke(load, timeout.Token);
+                }
             }
 
             _v3 = true;
@@ -187,6 +205,12 @@ Get-Runspace | Where-Object {
             _hoverService = new HoverService(this);
             _connected.Set();
             return true;
+        }
+
+        public void ExecuteEditorCommand(string command)
+        {
+            if (_sessionScheduler == null) throw new InvalidOperationException("A live editor session is required.");
+            _sessionScheduler.Invoke(new PSCommand().AddScript(command).AddCommand("Out-Default"), _sessionLifetime.Token);
         }
 
         public object ConfirmSession(int expectedPid, string challenge)

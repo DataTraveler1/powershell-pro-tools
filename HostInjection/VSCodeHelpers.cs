@@ -50,10 +50,12 @@ namespace PowerShellProTools
 
             public object InvokeCommandWithResult(string command) => Invoke(command, _lifetime);
 
-            internal IReadOnlyList<object> Invoke(string command, CancellationToken token)
+            internal IReadOnlyList<object> Invoke(string command, CancellationToken token) =>
+                Invoke(new PSCommand().AddScript(command), token);
+
+            internal IReadOnlyList<object> Invoke(PSCommand psCommand, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                var psCommand = new PSCommand().AddScript(command);
                 var method = _invokePSCommandMethod.MakeGenericMethod(typeof(object));
                 var task = (Task<IReadOnlyList<object>>)method.Invoke(_internalHost, new object[] { psCommand, token, _executionOptions });
                 task.Wait(token);

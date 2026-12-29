@@ -6,6 +6,7 @@ import type { IPowerShellExtensionClient } from '../extension';
 export interface PowerShellSession {
     readonly terminal: vscode.Terminal;
     readonly pid: number;
+    readonly exePath: string;
     readonly processId: Thenable<number | undefined>;
 }
 
@@ -91,7 +92,7 @@ export async function resolvePowerShellSession(
         observed.set(terminal, processId);
         const pid = await bounded(processId);
         if (!Number.isSafeInteger(pid) || pid <= 0) return;
-        const session = { terminal, pid, processId };
+        const session = { terminal, pid, processId, exePath: details.exePath };
         if (await hasEvidence(session)) return session;
     }));
     const current = candidates.filter(isCurrentPowerShellSession);

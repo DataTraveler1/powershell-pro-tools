@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import { SessionTransport } from './sessionTransport';
+import { startEditorServer } from './editorBootstrap';
 import { PowerShellSession, resolvePowerShellSession, isCurrentPowerShellSession } from './powerShellSession';
 import type { IPowerShellExtensionClient } from '../extension';
 import type VSCodeService from './vscodeService';
@@ -260,13 +261,12 @@ export class PowerShellService {
             const packaged = path.join(this.context.extensionPath, relative);
             const file = fs.existsSync(packaged) ? packaged : path.join(this.context.extensionPath, "src", relative);
             if (!fs.existsSync(file)) throw new Error("Missing PowerShell Pro Tools module " + module);
-            return "'" + file.replace(/'/g, "''") + "'";
+            return file;
         };
         const bridge = modulePath("PowerShellProTools.VSCode");
-        const tools = modulePath("PowerShellProTools");
-        session.terminal.sendText(`Import-Module ${bridge}`, true);
-        session.terminal.sendText(`Import-Module ${tools}`, true);
-        session.terminal.sendText(`Start-PoshToolsServer -PipeName '${transport.name}' -Session`, true);
+        await startEditorServer(session, bridge, transport.name);
+        this.check(generation);
+        if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell was replaced during startup.");
         await transport.start(session.pid);
         this.check(generation);
         if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell was replaced during startup.");
@@ -274,7 +274,6 @@ export class PowerShellService {
         Container.FinishInitialize();
         this.ready();
         Container.Log("Connected to the PowerShell session.");
-        if (!this.debugging && load().clearScreenAfterLoad) this.SendTerminalCommand("Clear-Host");
     }
 
     async InvokePowerShell(command: string): Promise<any> {
@@ -659,7 +658,7 @@ export class PowerShellService {
     }
 
     async ReceiveJob(id: number): Promise<void> {
-        this.SendTerminalCommand(`Receive-Job -Id ${id}`);
+        await this.SendTerminalCommand(`Receive-Job -Id ${id}`);
     }
 
     async StopJob(id: number): Promise<void> {
@@ -680,9 +679,11 @@ export class PowerShellService {
         return result.Data;
     }
 
-    SendTerminalCommand(command: string, addNewLine = true) {
+    async SendTerminalCommand(command: string, addNewLine = true) {
         if (!this.processId) throw new Error("PowerShell Pro Tools is not connected.");
         if (this.debugging) throw new Error("Wait for PowerShell debugging to finish before sending console input.");
-        this.session.terminal.sendText(command, addNewLine);
+        if (!addNewLine) throw new Error("History cannot be inserted into a busy console.");
+        const result = await this.invokeMethod("ExecuteEditorCommand", [command], false);
+        if (result.Error) throw new Error(result.Error);
     }
 }

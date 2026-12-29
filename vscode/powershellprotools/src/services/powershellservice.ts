@@ -32,6 +32,8 @@ export class PowerShellService {
     private inFlight = 0;
     private disposed = false;
     private readonly debuggers = new Set<string>();
+    private readonly connectionChanged = new vscode.EventEmitter<boolean>();
+    readonly onDidChangeConnection = this.connectionChanged.event;
     private deferred = false;
     private wakeup: ReturnType<typeof setTimeout>;
 
@@ -129,7 +131,11 @@ export class PowerShellService {
             this.statusBarItem.tooltip = toolTip;
         }
 
+        const connected = this.sessionStatus === SessionStatus.Connected;
         this.sessionStatus = status;
+        if (connected !== (status === SessionStatus.Connected)) {
+            this.connectionChanged.fire(!connected);
+        }
     }
 
     Connect(ready: () => void): Promise<void> {
@@ -185,6 +191,7 @@ export class PowerShellService {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        this.connectionChanged.dispose();
         clearTimeout(this.wakeup);
         this.retire();
         if (this.registration) this.extension.exports.unregisterExternalExtension(this.registration);

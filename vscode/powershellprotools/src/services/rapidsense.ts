@@ -5,7 +5,8 @@ import { load, PowerShellLanguageId } from './../settings';
 
 export class RapidSenseCommand implements ICommand {
     private rapidSenseEnabled = false;
-    private enabling = false;
+    private requested = false;
+    private generation = 0;
     private statusBarItem?: vscode.StatusBarItem;
     private provider?: vscode.Disposable;
 
@@ -19,10 +20,20 @@ export class RapidSenseCommand implements ICommand {
         }
 
         context.subscriptions.push(
-            { dispose: () => this.provider?.dispose() },
+            { dispose: () => {
+                ++this.generation;
+                this.provider?.dispose();
+            } },
+            Container.PowerShellService.onDidChangeConnection(connected => {
+                // Cache ownership follows the transport, even when its replacement
+                // uses the same PowerShell PID and runspace.
+                ++this.generation;
+                this.setEnabled(false);
+                if (connected && this.requested) return this.enableRapidSense("Restoring RapidSense cache...");
+            }),
             vscode.window.onDidChangeActiveTextEditor(() => this.updateProvider()),
             vscode.workspace.onDidChangeConfiguration(e => {
-                if (e.affectsConfiguration(PowerShellLanguageId) && this.rapidSenseEnabled) {
+                if (e.affectsConfiguration(PowerShellLanguageId) && this.requested && Container.PowerShellService.processId) {
                     return this.enableRapidSense("Settings changed. Refreshing RapidSense caches...");
                 }
             }),
@@ -30,11 +41,16 @@ export class RapidSenseCommand implements ICommand {
                 if (this.rapidSenseEnabled) return this.enableRapidSense("Refreshing RapidSense cache...", true);
             }),
             vscode.commands.registerCommand('poshProTools.toggleRapidSense', async () => {
-                if (!Container.IsInitialized() || this.enabling) return;
-                if (this.rapidSenseEnabled) {
+                if (!Container.IsInitialized()) return;
+                if (this.requested) {
+                    this.requested = false;
+                    ++this.generation;
                     this.setEnabled(false);
-                } else {
+                } else if (Container.PowerShellService.processId) {
+                    this.requested = true;
                     await this.enableRapidSense("Enabling RapidSense fallback...");
+                } else {
+                    vscode.window.showWarningMessage("Connect to PowerShell before enabling RapidSense.");
                 }
             })
         );
@@ -66,17 +82,24 @@ export class RapidSenseCommand implements ICommand {
     async provideCompletionItems(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.CompletionContext) {
         if (!this.rapidSenseEnabled || document.languageId !== 'powershell' || token.isCancellationRequested || !context.triggerCharacter) return [];
         const line = document.lineAt(position.line).text;
-        const items = await Container.PowerShellService.Complete(context.triggerCharacter, line, position.character);
-        if (!this.rapidSenseEnabled || token.isCancellationRequested || !Array.isArray(items)) return [];
-        return items.map(item => new vscode.CompletionItem(item.InsertText, item.CompletionKind));
+        const generation = this.generation;
+        try {
+            const items = await Container.PowerShellService.Complete(context.triggerCharacter, line, position.character);
+            if (generation !== this.generation || token.isCancellationRequested || !Array.isArray(items)) return [];
+            return items.map(item => new vscode.CompletionItem(item.InsertText, item.CompletionKind));
+        } catch (error) {
+            if (generation === this.generation && !token.isCancellationRequested) Container.Log("RapidSense completion failed. " + error);
+            return [];
+        }
     }
 
     private async enableRapidSense(title: string, refresh = false) {
-        this.enabling = true;
+        const generation = ++this.generation;
         this.setEnabled(false);
         const settings = load();
         try {
             await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => {
+                if (generation !== this.generation) return;
                 if (refresh) {
                     await Container.PowerShellService.RefreshCompletionCache();
                 } else {
@@ -90,12 +113,12 @@ export class RapidSenseCommand implements ICommand {
                     });
                 }
             });
-            this.setEnabled(true);
+            if (generation === this.generation) this.setEnabled(true);
         } catch (error) {
+            if (generation !== this.generation) return;
+            this.requested = false;
             Container.Log("RapidSense unavailable. " + error);
             vscode.window.showWarningMessage("RapidSense could not load its cache. PowerShell IntelliSense remains active.");
-        } finally {
-            this.enabling = false;
         }
     }
 }

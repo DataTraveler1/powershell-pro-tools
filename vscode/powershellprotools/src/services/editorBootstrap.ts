@@ -30,7 +30,7 @@ try {
             throw 'PowerShell session owner changed.'
         }
         $editors = @(Get-Runspace | Where-Object {
-            $_.RunspaceStateInfo.State -eq 'Opened' -and
+            -not $_.RunspaceIsRemote -and $_.RunspaceStateInfo.State -eq 'Opened' -and
             $_.GetType().GetProperty('Host', [Reflection.BindingFlags]'Instance, NonPublic').GetValue($_).Name -eq 'Visual Studio Code Host'
         })
         if ($editors.Count -ne 1) { throw 'Expected one Visual Studio Code host.' }

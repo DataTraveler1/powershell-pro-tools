@@ -135,7 +135,7 @@ namespace PowerShellToolsPro
         {
             const string query = @"
 Get-Runspace | Where-Object {
-    $_.RunspaceStateInfo.State -eq 'Opened' -and
+    -not $_.RunspaceIsRemote -and $_.RunspaceStateInfo.State -eq 'Opened' -and
     $_.GetType().GetProperty('Host', [System.Reflection.BindingFlags]'Instance, NonPublic').GetValue($_).Name -eq 'Visual Studio Code Host'
 }";
             using (var ps = PowerShell.Create())

@@ -89,6 +89,10 @@ async function run(context) {
     }
     await activate('other');
     await activate('pin');
+    // VS Code can briefly clear the editor. Count that notification separately.
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
+        report('active-editor',{file:editor?.document.uri.path.split('/').pop()});
+    }));
     const inspect=`
         $r = Get-Runspace | Where-Object { $_.InstanceId -eq [guid]'${original}' }
         $h = $r.GetType().GetProperty('Host',[Reflection.BindingFlags]'Instance, NonPublic').GetValue($r)
@@ -171,11 +175,16 @@ async function run(context) {
         const count=(event)=>rows.filter(x=>x.event===event).length;
         const requests=rows.filter(x=>x.event==='request' && x.op===op);
         const responses=rows.filter(x=>x.event==='response' && x.op===op);
-        const result={stage,op,callbacks:count('callback'),resolved:count('resolved'),rejected:count('rejected'),
+        const editorEvents=rows.filter(x=>x.event==='active-editor' && x.file);
+        const applicable=rows.filter(x=>x.event==='callback' && x.file);
+        check(editorEvents.length===1 && editorEvents[0].file===doc+'.ps1','editor event identity');
+        check(applicable.every(x=>x.file===editorEvents[0].file),'unexpected callback editor');
+        const result={stage,op,editorEvents:editorEvents.length,emptyEvents:count('active-editor')-editorEvents.length,
+            applicable:applicable.length,callbacks:count('callback'),resolved:count('resolved'),rejected:count('rejected'),
             requests:requests.length,accepted:responses.filter(x=>x.ok).length,errors:responses.filter(x=>!x.ok).length,
             targets:requests.map(x=>x.target),selected:s.selectedName};
         result.correct=op==='Exit'?isLocal(s) && !s.visible && !s.flag:active(s,expected);
-        result.clean=result.correct && result.callbacks===1 && result.resolved===1 && !result.rejected &&
+        result.clean=result.correct && result.applicable===1 && result.resolved===result.callbacks && !result.rejected &&
             result.requests===1 && result.accepted===1 && !result.errors;
         report('transition',result);
         return {s,result};

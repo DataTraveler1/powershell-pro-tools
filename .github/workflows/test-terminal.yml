@@ -1,26 +1,20 @@
-name: Check cached container images and NAT on supported runners
+name: Verify private WSMan over HTTPS
 on:
   push:
     branches: [test/tools07-remote-wsman]
-permissions: {}
+permissions:
+  contents: read
 jobs:
-  inventory:
+  endpoint:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 4
+    runs-on: windows-2022
+    timeout-minutes: 14
     steps:
-      - name: Inspect available local Windows container images
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify remote session in isolated Windows container
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:ImageVersion
-          [Environment]::OSVersion.Version
-          Get-Service WinRM
-          docker version --format '{{.Server.Os}} {{.Server.Version}}'
-          docker images --format '{{.Repository}}:{{.Tag}}'
-          docker network ls --format '{{.Name}} {{.Driver}}'
+          New-Item -Type Directory "$env:RUNNER_TEMP/reports"
+          ./.github/tests/terminal/Endpoint.ps1

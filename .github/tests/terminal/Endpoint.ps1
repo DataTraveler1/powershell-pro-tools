@@ -3,10 +3,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -cne 'DataTraveler1/powershell-pro-tools' -or !$IsWindows) { throw 'Fork Windows job only' }
 $root = $env:RUNNER_TEMP
 $fixture = (New-Item -Type Directory -Path "$root/Wsman").FullName
-$image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+$image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
 try {
     # Private Docker NAT only. No host listener, host filesystem sharing or published ports.
-    $container = docker run -d --name pptw --hostname PPTW --network nat --isolation process $image powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'Start-Sleep -Seconds 1800'
+    $container = docker run --pull never -d --name pptw --hostname PPTW --network nat --isolation process $image powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'Start-Sleep -Seconds 1800'
     $inspect = @(docker inspect pptw | ConvertFrom-Json)[0]
     $address = $inspect.NetworkSettings.Networks.nat.IPAddress
     if ($address -notmatch '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)' -or $inspect.HostConfig.PublishAllPorts -or (docker port pptw)) { throw 'Expected private container with no published ports' }

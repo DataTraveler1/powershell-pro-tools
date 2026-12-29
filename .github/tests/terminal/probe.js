@@ -83,8 +83,10 @@ async function run(context) {
     report('start',{editor:vscode.version,version:config.version,ps:details.version,enabled,scenario});
     const switches=[];
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(e=>{
-        switches.push({tab:tab(),ms:Date.now()-start});
-        report('editor',{tab:tab()});
+        if (!e) { report('cleared'); return; }
+        const name=e.document===a?'A':e.document===b?'B':'other';
+        switches.push({tab:name,ms:Date.now()-start});
+        report('editor',{tab:name});
     }));
     const cmd=async (name,limit=20000)=>bound(vscode.commands.executeCommand(name), name,limit);
     let owned, pid, sequence=0;
@@ -173,16 +175,21 @@ async function run(context) {
         await pause(2400);
         expected=manual.childPid.value;
         actual=await markerPid('manual-after-switch');
-    } else if (scenario==='burst') {
-        await select(b);
-        await pause(1800);
-        check(await markerPid('slow-away')===pid,'slow away');
+    } else if (['burst','rapidA','rapidB'].includes(scenario)) {
+        const toA=scenario==='rapidA';
+        if (!toA) {
+            await select(b);
+            await pause(1800);
+            check(await markerPid('slow-away')===pid,'slow away');
+        }
         const before=switches.length;
-        for (let n=0;n<5;n++) { await select(a); await select(b); }
+        const count=scenario==='burst'?5:1;
+        step='burst';
+        for (let n=0;n<count;n++) { await select(toA?b:a); await select(toA?a:b); }
         await pause(4500);
         report('burst',{sequence:switches.slice(before)});
-        check(tab()==='B' && switches.slice(before).map(x=>x.tab).join('')==='AB'.repeat(5),'burst delivery');
-        expected=pid;
+        check(tab()===(toA?'A':'B') && switches.slice(before).map(x=>x.tab).join('')===(toA?'BA':'AB').repeat(count),'burst delivery');
+        expected=toA?first.childPid.value:pid;
         actual=await markerPid('burst-end');
     } else {
         if (scenario==='repeated') {

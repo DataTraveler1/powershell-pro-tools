@@ -1,0 +1,27 @@
+name: Check disposable Windows endpoint capabilities
+on:
+  push:
+    branches: [test/tools07-remote-wsman]
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Probe a local isolated container on the disposable host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ImageVersion
+          [Environment]::OSVersion.Version
+          Get-Service WinRM
+          docker version --format '{{.Server.Os}} {{.Server.Version}}'
+          docker images --format '{{.Repository}}:{{.Tag}}'
+          docker network ls --format '{{.Name}} {{.Driver}}'
+          docker run --rm --network nat --isolation process mcr.microsoft.com/windows/servercore:ltsc2025 powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-Service WinRM; Get-Command New-SelfSignedCertificate, New-LocalUser, New-WSManInstance; Get-ChildItem WSMan:\localhost\Listener"

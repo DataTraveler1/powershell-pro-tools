@@ -133,6 +133,25 @@ async function toggle(subject,desired) {
     log('toggle',{desired,changes});
     check(desired ? changes.length===1 && changes[0].method==='InitializeRapidSense' && changes[0].ok : changes.length===0,'toggle RPC');
 }
+async function typeTrigger(doc,subject) {
+    stage='editor-trigger';
+    const ed=vscode.window.activeTextEditor;
+    check(ed?.document===doc && !doc.isDirty && subject.feature.rapidSenseEnabled,'active PowerShell editor');
+    const end=doc.lineAt(doc.lineCount-1).range.end;
+    check(end.character===0,'empty final line');
+    ed.selection = new vscode.Selection(end,end);
+    await pause(450);
+    const cursor=subject.rpc.calls.length;
+    await timeout(vscode.commands.executeCommand('type',{text:'['}),'editor type');
+    await until(()=>subject.rpc.calls.slice(cursor).some(c=>c.method==='Complete' && c.bracket),'bracket trigger',15000);
+    const result=subject.rpc.calls.slice(cursor).find(c=>c.method==='Complete' && c.bracket);
+    log('triggered',{bracket:result.bracket,array:result.array,entries:result.count,error:result.error});
+    check(result.array && result.count>0 && !result.error,'fallback type cache');
+    await pause(750);
+    await vscode.commands.executeCommand('hideSuggestWidget');
+    await vscode.commands.executeCommand('undo');
+    await until(()=>!doc.isDirty,'undo trigger',3000);
+}
 async function pid() {
     const main=vscode.window.terminals.filter(t=>t.name==='PowerShell Extension');
     check(main.length===1,'unique PowerShell terminal');
@@ -188,6 +207,7 @@ async function run(context) {
         await snapshot('restart-off',doc,subject);
         await toggle(subject,true);
         await snapshot('restart-on',doc,subject);
+        await typeTrigger(doc,subject);
         fs.writeFileSync(marker,'reload');
         try {await vscode.commands.executeCommand('workbench.action.reloadWindow');}
         catch(error) { if (error.message!=='Canceled') throw error; }

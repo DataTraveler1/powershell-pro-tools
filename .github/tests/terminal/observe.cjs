@@ -42,6 +42,7 @@ esbuild.build({
                         anchor,
                         'if (["InitializeRapidSense","DisablePsesIntelliSense","EnablePsesIntelliSense","RefreshCompletionCache","Complete"].includes(method)) {',
                         '  Container.observations.calls.push({method, error:!!result.Error, ok:result.Data===true,',
+                        '      bracket:args[0]==="[",count:Array.isArray(result.Data)?result.Data.length:0,',
                         '      array:Array.isArray(result.Data), missing:result.Data==null});',
                         '}'
                     ].join('\n'));

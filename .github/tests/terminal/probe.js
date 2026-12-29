@@ -10,7 +10,9 @@ const tape=[];
 function report(event,data={}) {
     const row={event,phase,ms:Date.now()-start,...data};
     tape.push(row);
-    fs.appendFileSync(config.report,JSON.stringify(row)+'\n');
+    // Only emit case IDs, process/runspace IDs, stage names and boolean observations.
+    if(['start','marker','identity','done','failure'].includes(event))
+        fs.appendFileSync(config.report,JSON.stringify(row)+'\n');
 }
 function check(value,name) {
     if (!value) throw new Error(name);
@@ -95,19 +97,27 @@ async function run(context) {
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(editor=>{
         report('active-editor',{file:editor?.document.uri.path.split('/').pop()});
     }));
+    const helper=path.join(__dirname,'ProbeFrameIdentity.cs').replace(/'/g,"''");
+    const load=await service.invokeMethod('ExecutePowerShell',[
+        "Add-Type -Path '"+helper+"' -ErrorAction Stop; [bool]('ProbeFrameIdentity' -as [type])"
+    ],false);
+    check(!load.Error && load.Data==='True','load identity observer');
     const inspect=`
         $r = Get-Runspace | Where-Object { $_.InstanceId -eq [guid]'${original}' }
         $h = $r.GetType().GetProperty('Host',[Reflection.BindingFlags]'Instance, NonPublic').GetValue($r)
         $internal = $h.GetType().GetField('_internalHost',[Reflection.BindingFlags]'Instance, NonPublic').GetValue($h)
+        $identity=[ProbeFrameIdentity]::Sample($internal)
         $children=@(Get-Runspace | Where-Object { $_.RunspaceIsRemote -and $_.RunspaceStateInfo.State -eq 'Opened' })
         $missing=@($children | Where-Object { !$_.GetType().GetProperty('Host',[Reflection.BindingFlags]'Instance, NonPublic') })
-        [ordered]@{pid=$PID; pushed=$internal.IsRunspacePushed; remote=$internal.Runspace.RunspaceIsRemote; selected=$internal.Runspace.InstanceId.ToString();openChildren=$children.Count;missingHost=$missing.Count} | ConvertTo-Json -Compress`;
+        [ordered]@{pid=$PID; pushed=$internal.IsRunspacePushed; remote=$internal.Runspace.RunspaceIsRemote; selected=$internal.Runspace.InstanceId.ToString();openChildren=$children.Count;missingHost=$missing.Count; identity=$identity} | ConvertTo-Json -Depth 4 -Compress`;
     async function state(stage,current=transport) {
         check(service.processId===pid && service.transport===current,'transport identity '+stage);
         const result=await service.invokeMethod('ExecutePowerShell',[inspect],false);
         check(!result.Error && !!result.Data,'host introspection '+stage);
         const info=JSON.parse(result.Data);
         const file=vscode.window.activeTextEditor?.document;
+        report('identity',{stage,pid:info.pid,selected:info.selected,pushed:info.pushed,...info.identity});
+        check(info.identity?.present && info.identity.sameHost,'unverified CurrentRunspace identity');
         const mapped=owner.pins.pins.get(file?.uri.toString());
         const selected=fixture.children.find(c=>c.sessionRunspace===info.selected);
         check(info.pid===pid && (selected || info.selected===original),'unexpected frame');
@@ -200,6 +210,9 @@ async function run(context) {
     const firstPid=await marker('pinned',pinned);
     const first=tape.filter(x=>x.event==='request' && x.op==='Enter');
     check(first.length===1 && first[0].identity===a.sessionRunspace && firstPid===a.childPid,'initial pin request');
+    check(active(await state('after-first-marker'),a),'pin after command');
+    await pause(750);
+    check(active(await state('after-first-wait'),a),'pin after wait');
     const from=tape.length;
     if(scenario==='-unpin-first')await unpin('unpin-first');
     let local,manualPid,manualGuid;
@@ -253,7 +266,16 @@ async function run(context) {
         available=items.some(s=>s.Id===a.sessionId && s.InstanceId===a.sessionRunspace && s.ConnectionId===service.sessionId);
         report('after-inventory',{items,available});
     }
+    const samples=tape.filter(r=>r.event==='identity');
+    const stableControls=samples.filter(r=>['first','pinned','after-first-marker','after-first-wait'].includes(r.stage));
     report('done',{scenario,measured:true,connected:await connected(),marker:true,matched,
+        linkedAll:samples.every(r=>r.linked),stableReads:samples.every(r=>r.stableRead),
+        allReferenceTypes:samples.every(r=>r.referenceType),
+        stableControl:stableControls.length===4 && stableControls.every(r=>r.pinnedFrame && r.pinnedRunspace),
+        manualExitRestoredFrame:local?.identity.localFrame,
+        beforePinnedFrame:before.identity.pinnedFrame,beforePinnedRunspace:before.identity.pinnedRunspace,
+        beforeStableFrame:before.identity.previousFrame,beforeStableRunspace:before.identity.previousRunspace,
+        afterLocalFrame:after.identity.localFrame,afterLocalRunspace:after.identity.localRunspace,
         editorPid:pid,editorGuid:original,pinnedId:a.sessionId,pinnedGuid:pinned.selected,firstPid,
         localAfterExit:local?.selected,ownedAfterExit:local?.owned,flagAfterExit:local?.flag,manualGuid,manualPid,
         sameEntry:!!manualGuid && manualGuid===pinned.selected && manualPid===firstPid,
@@ -267,6 +289,6 @@ async function run(context) {
 }
 exports.activate=function(context) {
     if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='DataTraveler1/powershell-pro-tools')return;
-    run(context).catch(error=>report('failure',{message:String(error.message||error).slice(0,180)}))
+    run(context).catch(error=>report('failure',{message:String(error.message||error).replace(/[^a-zA-Z0-9 -]/g,'').slice(0,60)}))
         .finally(()=>void vscode.commands.executeCommand('workbench.action.quit'));
 };

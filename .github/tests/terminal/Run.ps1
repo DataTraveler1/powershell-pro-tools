@@ -33,7 +33,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
         Copy-Item "$root/guarded" $target -Recurse
         Copy-Item "$root/observed.js" "$target/out/extension.js" -Force
     }
-    Copy-Item "$PSScriptRoot/probe.js","$PSScriptRoot/LocalSession.ps1" $probe
+    Copy-Item "$PSScriptRoot/probe.js","$PSScriptRoot/LocalSession.ps1","$PSScriptRoot/ProbeFrameIdentity.cs" $probe
     @{
         name='ppt-probe'; publisher='fixture'; version='0.0.1'; main='./probe.js'
         engines=@{vscode='^1.95.0'}; activationEvents=@('onStartupFinished')
@@ -77,10 +77,10 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
     $result=($events | Where-Object event -eq done)
     if (!$result.measured -or !$result.connected -or !$result.marker) { throw 'Unverified observation' }
     # Success means an interpretable experiment. Check matched and automaticPop for the result.
-    Write-Host "Observation $name landed in $($result.destination), matched=$($result.matched), automaticPop=$($result.automaticPop)"
+    Write-Host "Observation $name linked=$($result.linkedAll) control=$($result.stableControl) sameWrapper=$($result.beforePinnedFrame) sameRunspace=$($result.beforePinnedRunspace)"
 }
 $persistence=[bool]::Parse($env:PERSISTENCE)
-foreach($caseName in '-ordinary','-same','-object','-different','-unpin-first','-unpin-after','-explicit','-exit-only') {
+foreach($caseName in '-ordinary','-same','-object','-different') {
     try { Invoke-TerminalCase observed $persistence -Scenario $caseName }
     catch { $errorsSeen.Add("$persistence$caseName $($_.Exception.Message)") }
 }

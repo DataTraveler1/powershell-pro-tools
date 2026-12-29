@@ -1,4 +1,4 @@
-name: Observe tab changes after manual re-entry into a pinned session
+name: Compare Editor Services wrapper identity across prompt entries
 on:
   push:
     branches: [test/tools07-remote-same]
@@ -35,12 +35,12 @@ jobs:
           package-manager-cache: false
       - name: Verify sources and prepare disposable VS Code
         run: ./.github/tests/terminal/Prepare.ps1
-      - name: Measure target GUIDs and prompt process after manual session changes
+      - name: Compare CLR references in the disposable editor process
         run: ./.github/tests/terminal/Run.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: manual-reentry-${{ matrix.extension }}-${{ matrix.persistence }}
+          name: frame-identity-${{ matrix.extension }}-${{ matrix.persistence }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

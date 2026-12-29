@@ -4,101 +4,98 @@ import { Container } from '../container';
 import { load, PowerShellLanguageId } from './../settings';
 
 export class RapidSenseCommand implements ICommand {
-
-    private rapidSenseEnabled: boolean = false;
-    private enabling: boolean = false;
+    private rapidSenseEnabled = false;
+    private enabling = false;
     private statusBarItem?: vscode.StatusBarItem;
+    private provider?: vscode.Disposable;
 
     register(context: vscode.ExtensionContext) {
-        context.subscriptions.push(this.toggleRapidSense());
-
-        const settings = load();
-
-        if (settings.statusBar.rapidSenseVisibility) {
-            this.statusBarItem =
-                vscode.window.createStatusBarItem(
-                    vscode.StatusBarAlignment.Right,
-                    1);
-
+        if (load().statusBar.rapidSenseVisibility) {
+            this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1);
             this.statusBarItem.command = "poshProTools.toggleRapidSense";
             this.statusBarItem.text = "IntelliSense";
             this.statusBarItem.show();
+            context.subscriptions.push(this.statusBarItem);
         }
 
-        const provider1 = vscode.languages.registerCompletionItemProvider('powershell', this, "$", ".", "-", "[", "\\");
+        context.subscriptions.push(
+            { dispose: () => this.provider?.dispose() },
+            vscode.window.onDidChangeActiveTextEditor(() => this.updateProvider()),
+            vscode.workspace.onDidChangeConfiguration(e => {
+                if (e.affectsConfiguration(PowerShellLanguageId) && this.rapidSenseEnabled) {
+                    return this.enableRapidSense("Settings changed. Refreshing RapidSense caches...");
+                }
+            }),
+            vscode.debug.onDidTerminateDebugSession(() => {
+                if (this.rapidSenseEnabled) return this.enableRapidSense("Refreshing RapidSense cache...", true);
+            }),
+            vscode.commands.registerCommand('poshProTools.toggleRapidSense', async () => {
+                if (!Container.IsInitialized() || this.enabling) return;
+                if (this.rapidSenseEnabled) {
+                    this.setEnabled(false);
+                } else {
+                    await this.enableRapidSense("Enabling RapidSense fallback...");
+                }
+            })
+        );
+    }
 
-        context.subscriptions.push(provider1);
+    private setEnabled(enabled: boolean) {
+        this.rapidSenseEnabled = enabled;
+        this.updateProvider();
+        if (this.statusBarItem) {
+            this.statusBarItem.text = enabled ? "$(rocket) RapidSense (fallback)" : "IntelliSense";
+            this.statusBarItem.tooltip = enabled
+                ? "RapidSense supplies completions when PowerShell IntelliSense has no suggestions."
+                : "Enable RapidSense as a fallback for PowerShell IntelliSense.";
+        }
+    }
 
-        vscode.workspace.onDidChangeConfiguration(async (e) => {
-            if (e.affectsConfiguration(PowerShellLanguageId) && this.rapidSenseEnabled && !this.enabling) {
-                this.enabling = true;
-                await Container.PowerShellService.EnablePsesIntelliSense();
-                this.enableRapidSense("Settings changed. Refreshing RapidSense caches...");
-            }
-        })
+    private updateProvider() {
+        // Exact language matches run together and produce duplicates. VS Code
+        // consults wildcard providers only when more specific providers have
+        // no results. Limit registration to the active PowerShell editor.
+        if (!this.rapidSenseEnabled || vscode.window.activeTextEditor?.document.languageId !== 'powershell') {
+            this.provider?.dispose();
+            this.provider = undefined;
+        } else if (!this.provider) {
+            this.provider = vscode.languages.registerCompletionItemProvider('*', this, "$", ".", "-", "[", "\\");
+        }
     }
 
     async provideCompletionItems(document: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken, context: vscode.CompletionContext) {
-        if (this.rapidSenseEnabled) {
-            const line = document.lineAt(position.line).text;
-
-            const items = await Container.PowerShellService.Complete(context.triggerCharacter, line, position.character);
-            return items.map(item => new vscode.CompletionItem(item.InsertText, item.CompletionKind));
-        }
-        return [];
+        if (!this.rapidSenseEnabled || document.languageId !== 'powershell' || token.isCancellationRequested || !context.triggerCharacter) return [];
+        const line = document.lineAt(position.line).text;
+        const items = await Container.PowerShellService.Complete(context.triggerCharacter, line, position.character);
+        if (!this.rapidSenseEnabled || token.isCancellationRequested || !Array.isArray(items)) return [];
+        return items.map(item => new vscode.CompletionItem(item.InsertText, item.CompletionKind));
     }
 
-    enableRapidSense(msg: string) {
+    private async enableRapidSense(title: string, refresh = false) {
+        this.enabling = true;
+        this.setEnabled(false);
         const settings = load();
-
-        vscode.window.withProgress({
-            location: vscode.ProgressLocation.Notification,
-            title: msg
-        }, async () => {
-            await Container.PowerShellService.DisablePsesIntelliSense({
-                ignoredAssemblies: settings.ignoredAssemblies,
-                ignoredCommands: settings.ignoredCommands,
-                ignoredModules: settings.ignoredModules,
-                ignoredTypes: settings.ignoredTypes,
-                ignoredVariables: settings.ignoredVariables,
-                ignoredPaths: settings.ignoredPaths
-            });
-
-            this.rapidSenseEnabled = true;
-            if (this.statusBarItem) {
-                this.statusBarItem.text = "$(rocket) RapidSense";
-            }
-            this.enabling = false;
-        })
-    }
-
-    toggleRapidSense() {
-
-        vscode.debug.onDidTerminateDebugSession(async () => {
-            if (this.rapidSenseEnabled) {
-                vscode.window.withProgress({
-                    location: vscode.ProgressLocation.Notification,
-                    title: "Refreshing RapidSense cache..."
-                }, async () => {
+        try {
+            await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => {
+                if (refresh) {
                     await Container.PowerShellService.RefreshCompletionCache();
-                });
-            }
-        })
-
-        return vscode.commands.registerCommand('poshProTools.toggleRapidSense', async () => {
-            if (!Container.IsInitialized()) return;
-
-            if (this.rapidSenseEnabled) {
-                this.rapidSenseEnabled = false;
-                if (this.statusBarItem) {
-                    this.statusBarItem.text = "IntelliSense";
-                    this.statusBarItem.color = null;
+                } else {
+                    await Container.PowerShellService.InitializeRapidSense({
+                        ignoredAssemblies: settings.ignoredAssemblies,
+                        ignoredCommands: settings.ignoredCommands,
+                        ignoredModules: settings.ignoredModules,
+                        ignoredTypes: settings.ignoredTypes,
+                        ignoredVariables: settings.ignoredVariables,
+                        ignoredPaths: settings.ignoredPaths
+                    });
                 }
-                await Container.PowerShellService.EnablePsesIntelliSense();
-            }
-            else {
-                this.enableRapidSense("Enabling RapidSense...");
-            }
-        });
+            });
+            this.setEnabled(true);
+        } catch (error) {
+            Container.Log("RapidSense unavailable. " + error);
+            vscode.window.showWarningMessage("RapidSense could not load its cache. PowerShell IntelliSense remains active.");
+        } finally {
+            this.enabling = false;
+        }
     }
 }

@@ -5,14 +5,18 @@ import os
 import pathlib
 import sys
 
-if (os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true"
-        or os.environ.get("GITHUB_REPOSITORY") != "DataTraveler1/powershell-pro-tools"):
-    raise SystemExit("Fork Windows jobs only")
-root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ps-ssh"
+import ipaddress
+if os.name != "nt" or os.environ.get("COMPUTERNAME") != "PPTSSH":
+    raise SystemExit("Disposable Windows container required")
+root = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(root / "lib"))
 import asyncssh
 
-addr = "127.0.0.1"
+addr, source_addr = sys.argv[2:4]
+for value in (addr, source_addr):
+    if not any(ipaddress.ip_address(value) in ipaddress.ip_network(subnet)
+               for subnet in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise SystemExit("Expected private NAT IP addresses")
 client = asyncssh.read_public_key(root / "client.pub")
 
 
@@ -27,7 +31,7 @@ class Server(asyncssh.SSHServer):
 async def powershell(channel):
     peer, source = channel.get_extra_info("peername")
     local, port = channel.get_extra_info("sockname")
-    if (peer != addr or local != addr or channel.subsystem != "powershell"
+    if (peer != source_addr or local != addr or channel.subsystem != "powershell"
             or channel.command or channel.get_extra_info("username") != "ppt"):
         channel.exit(1)
         return
@@ -60,7 +64,7 @@ async def main():
         port = server.get_port()
         key = host.export_public_key().decode("ascii")
         (root / "known_hosts").write_text(f"[{addr}]:{port} {key}", encoding="ascii")
-        ready = dict(address=addr, port=port, pid=os.getpid(), server=asyncssh.__version__)
+        ready = dict(address=addr, gateway=source_addr, port=port, pid=os.getpid(), server=asyncssh.__version__)
         (root / "ready.tmp").write_text(json.dumps(ready), encoding="utf-8")
         (root / "ready.tmp").replace(root / "ready.json")
         await server.wait_closed()

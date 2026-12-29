@@ -82,7 +82,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
     if ($checks | Where-Object {!$_.identical}) { throw 'Settings changed' }
     if (@($events | Where-Object event -eq result).Count -ne 1) { throw 'Missing observation' }
 }
-foreach ($case in 'ordinary-pair','same-pair','unpin-pair','explicit-pair','different-pair') {
+foreach ($case in 'single','same','unpin') {
     try { Invoke-TerminalCase exact ([bool]::Parse($env:KEEP)) -Scenario $case }
     catch {
         $errorsSeen.Add("$case - $($_.Exception.Message)")

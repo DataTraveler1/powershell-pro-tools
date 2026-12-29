@@ -1,4 +1,4 @@
-name: Observe two pinned PowerShell SSH sessions with the packaged extension
+name: Observe pinned PowerShell SSH sessions on a private container network with the packaged extension
 on:
   push:
     branches: [test/tools07-remote-ssh]
@@ -11,7 +11,7 @@ defaults:
 jobs:
   probe:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 24
     strategy:
       fail-fast: false
@@ -39,12 +39,12 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify sources and prepare disposable VS Code
         run: ./.github/tests/terminal/Prepare.ps1
-      - name: Observe real loopback SSH sessions from the editor
+      - name: Observe real private container SSH sessions from the editor
         run: ./.github/tests/terminal/Ssh.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: pin-ssh-pair-${{ matrix.extension }}-${{ matrix.keep }}
+          name: pin-ssh-nat-${{ matrix.extension }}-${{ matrix.keep }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

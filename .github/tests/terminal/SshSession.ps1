@@ -9,17 +9,15 @@ try {
         StrictHostKeyChecking='yes'; UserKnownHostsFile="$dir/known_hosts".Replace('\','/')
         BatchMode='yes'; IdentitiesOnly='yes'; ConnectTimeout='10'; PreferredAuthentications='publickey'
     }
-    $global:ProbeSshSession = New-PSSession -HostName '127.0.0.1' -Port $endpoint.port -UserName 'ppt' -KeyFilePath "$dir/client" -Subsystem 'powershell' -Options $opts -ConnectingTimeout 18000
+    $global:ProbeSshSession = New-PSSession -HostName $endpoint.address -Port $endpoint.port -UserName 'ppt' -KeyFilePath "$dir/client" -Subsystem 'powershell' -Options $opts -ConnectingTimeout 18000
     $p = $global:ProbeSshSession
-    $p.Name = @('unused','Moon','River','Sand')[$Index]
-    $result.name = $p.Name
     $result.initialState = [string]$p.State
     $result.sessionId = $p.Id
-    $result.order = @(Microsoft.PowerShell.Core\Get-PSSession -ErrorAction Stop | ForEach-Object { $_.Id })
     $result.sessionRunspace = $p.Runspace.InstanceId.ToString()
     $result.transport = $p.Runspace.ConnectionInfo.GetType().Name
     $remote = Invoke-Command -Session $p -ScriptBlock {
         [pscustomobject]@{ pid=$PID; runspace=[Runspace]::DefaultRunspace.InstanceId.ToString()
+            name=$env:COMPUTERNAME; socket=[IO.File]::ReadAllText("C:\portable\connection$PID.json")
             version=$PSVersionTable.PSVersion.ToString(); sender=($null -ne $PSSenderInfo) }
     }
     $result.childPid = [int]$remote.pid
@@ -28,11 +26,12 @@ try {
     $result.sender = $remote.sender
     $result.computer = $remote.PSComputerName
     $result.remoteId = $remote.RunspaceId.ToString()
-    $info = Get-Content "$dir/connection$($remote.pid).json" -Raw | ConvertFrom-Json
+    $result.childName = $remote.name
+    $info = $remote.socket | ConvertFrom-Json
     $result.socket = $info
     $result.established = [bool]([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections() | Where-Object {
-        $_.LocalEndPoint.ToString() -eq "127.0.0.1:$($endpoint.port)" -and
-        $_.RemoteEndPoint.ToString() -eq "127.0.0.1:$($info.peerPort)" -and $_.State -eq 'Established'
+        $_.LocalEndPoint.ToString() -eq "$($endpoint.gateway):$($info.peerPort)" -and
+        $_.RemoteEndPoint.ToString() -eq "$($endpoint.address):$($endpoint.port)" -and $_.State -eq 'Established'
     })
 } catch {
     $result.errorId = $_.FullyQualifiedErrorId

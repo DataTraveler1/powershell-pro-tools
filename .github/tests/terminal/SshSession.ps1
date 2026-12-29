@@ -15,6 +15,7 @@ try {
     $result.name = $p.Name
     $result.initialState = [string]$p.State
     $result.sessionId = $p.Id
+    $result.order = @(Microsoft.PowerShell.Core\Get-PSSession -ErrorAction Stop | ForEach-Object { $_.Id })
     $result.sessionRunspace = $p.Runspace.InstanceId.ToString()
     $result.transport = $p.Runspace.ConnectionInfo.GetType().Name
     $remote = Invoke-Command -Session $p -ScriptBlock {

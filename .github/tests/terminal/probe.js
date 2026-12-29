@@ -150,9 +150,11 @@ async function run(context) {
         let ended=false, problem;
         const action=cmd('poshProTools.pinSession').then(()=>ended=true,e=>{problem=e; ended=true;});
         await pause(1700);
-        check(!ended && /^[A-Za-z]+$/.test(record.name),'picker');
-        // Enter only the fixture label, then verify the actual session selected.
-        await vscode.commands.executeCommand('type',{text:record.name});
+        check(!ended && Array.isArray(record.order) && record.order.length===(editor==='A'?1:2),'picker');
+        // The product displays entries in Get-PSSession order. Verify the actual PID after picking.
+        const index=record.order.indexOf(record.sessionId);
+        check(index===0 || index===1,'picker order');
+        if (index===1) await cmd('workbench.action.quickOpenSelectNext');
         await pause(400);
         await cmd('workbench.action.acceptSelectedQuickOpenItem');
         await action;

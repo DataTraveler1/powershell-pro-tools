@@ -1,0 +1,52 @@
+name: Compare the complete locked editor graph
+on:
+  push:
+    branches: [test/tools07-safe-lock-integrated]
+    paths: ['.github/workflows/test-integration.yml', '.github/tests/build33/**', '.github/tests/array119/**', '.github/tests/staging/**', '.github/tests/custom-tree91/**', '.github/tests/convert-winforms/**', '.github/tests/followups/**', '.github/tests/module-cache/**', '.github/tests/Test-Net10Package.ps1', '.github/tests/module-version/**', '.github/tests/module-guid/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BATCH: 'A1,A2,A3,A5,A6,B2,combined'
+  DOTNET_CLI_UI_LANGUAGE: en-US
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  WANTED: '37287b9c-12a6-455a-a89f-a8881bd97747'
+  GALLERY: 'b19b037a-cc98-4895-8750-5be57f29616b'
+  PRODUCT_SHA: 08e7f9368775738d5b07925b71dac156c4a958ad
+
+jobs:
+  locked:
+    name: Compare locked extension builds
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for smoke tests
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compare generated outputs and inspect both trees
+        run: ./.github/tests/build33/Compare-VSCode.ps1
+      - name: Verify committed npm pins survive a lockfile refresh
+        working-directory: vscode/powershellprotools
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- package.json package-lock.json

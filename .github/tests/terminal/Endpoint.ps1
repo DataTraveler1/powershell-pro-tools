@@ -23,7 +23,7 @@ try {
     $trust=Import-Certificate -FilePath "$fixture/leaf.cer" -CertStoreLocation Cert:\LocalMachine\Root
     if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { throw 'Port in use' }
     # Bind WinRM only to IPv4 loopback. Block inbound traffic to the new port on all network interfaces first.
-    $block = New-NetFirewallRule -DisplayName 'Disposable WSMan probe network block' -Direction Inbound -Action Block -Protocol TCP -LocalPort $port -InterfaceAlias @(Get-NetAdapter | Select-Object -ExpandProperty Name)
+    $block = New-NetFirewallRule -DisplayName 'Disposable WSMan probe network block' -Direction Inbound -Action Block -Protocol TCP -LocalPort $port
     $listener = New-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector -ValueSet @{Hostname=$address; CertificateThumbprint=$leaf.Thumbprint;Port=$port}
     Start-Sleep -Seconds 2
     $bound=Get-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector

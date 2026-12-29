@@ -1,0 +1,99 @@
+name: Test the unsigned extension from the integrated Windows build
+on:
+  push:
+    branches: [test/tools07-pinfix-vsix]
+
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BATCH: 'A1,A2,A3,A5,A6,B2,combined'
+  DOTNET_CLI_UI_LANGUAGE: en-US
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  WANTED: '37287b9c-12a6-455a-a89f-a8881bd97747'
+  GALLERY: 'b19b037a-cc98-4895-8750-5be57f29616b'
+  PRODUCT_SHA: 78bed03fc026e76f90558549f5aeb81dca3000fb
+
+jobs:
+  installed:
+    name: Exercise the extracted VSIX on ${{ matrix.extension }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0', '2026.1.2']
+    env:
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      PRODUCT: 78bed03fc026e76f90558549f5aeb81dca3000fb
+      CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52593618862
+          github-token: ${{ github.token }}
+      - name: Launch unmodified packaged extension with persistence on and off
+        run: |
+          ./.github/tests/terminal/Prepare.ps1
+          ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: installed-${{ matrix.extension }}
+          path: ${{ runner.temp }}/reports/*.json*
+          retention-days: 14
+          if-no-files-found: error
+  input:
+    name: Check drafts and prompts with ${{ matrix.extension }} persistence ${{ matrix.keep }}
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0', '2026.1.2']
+        keep: ['true','false']
+    env:
+      KEEP: ${{ matrix.keep }}
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      PRODUCT: 78bed03fc026e76f90558549f5aeb81dca3000fb
+      CONTROL: f219fb22107a6fdd7a8dd4c769bcca9ab47cb60a
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52593618862
+          github-token: ${{ github.token }}
+      - name: Verify pending input with the extracted package and Microsoft-only controls
+        run: |
+          ./.github/tests/terminal/Prepare.ps1
+          ./.github/tests/safety/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: safety-${{ matrix.extension }}-${{ matrix.keep }}
+          path: ${{ runner.temp }}/reports/*.json*
+          retention-days: 14
+          if-no-files-found: error

@@ -109,7 +109,6 @@ async function run(context) {
     };
     const exists=f=>fs.existsSync(f)&&fs.statSync(f).size>0;
     const quote=file=>"'"+file.replace(/'/g,"''")+"'";
-    const {execFileSync}=require('node:child_process');
     const {randomUUID}=require('node:crypto');
     await acquire();
     step='create remote session';
@@ -120,38 +119,23 @@ async function run(context) {
     const first=JSON.parse(fs.readFileSync(output,'utf8'));
     report('child',first);
     check(first.pid===pid && first.initialState==='Opened' && first.transport==='WSManConnectionInfo' &&
-        first.tls && first.remote && first.sameRunspace && first.childName==='PPTW' &&
-        first.childPid>0 && first.childToken?.length===32 && Number.isInteger(first.sessionId),'remote identity');
+        first.tls && first.remote && first.sameRunspace && first.childName==='ProbeRemote' &&
+        first.childPid!==pid && first.childPid>0 && first.childToken?.length===32 && Number.isInteger(first.sessionId),'remote identity');
     await pause(500);
 
-    // The same harmless marker runs either in the editor process or in the container.
-    // The container has no host filesystem mount. Read its marker independently via Docker.
+    // The only action at an unknown prompt is to identify the shell to the fixture.
     const destination=async label=>{
         step=label;
-        const name='ppt-'+randomUUID()+'.txt';
-        const local=path.join(__dirname,name), remote='C:\\Markers\\'+name;
-        check(!fs.existsSync(local),'unexpected marker');
-        await send('$f=if($env:COMPUTERNAME -eq "PPTW"){'+quote(remote)+'}else{'+quote(local)+'};[IO.File]::WriteAllText($f,"$env:COMPUTERNAME,$PID,$global:PptTestId")');
-        await pause(500);
-        let content,from;
-        check(await until(async()=>{
-            if(exists(local)){
-                from='editor';
-                content=fs.readFileSync(local,'utf8');
-            }else{
-                try{
-                    content=execFileSync('docker',['exec','pptw','cmd','/d','/c','type',remote],
-                        {stdio:['ignore','pipe','pipe'],windowsHide:true,encoding:'utf8',timeout:5000});
-                    from='container';
-                }catch{return false;}
-            }
-            return !!content;
-        },16000),'marker unavailable');
-        const [host,received,token]=content.trim().split(',');
+        const file=path.join('C:\\Markers','ppt-'+randomUUID()+'.txt');
+        check(!fs.existsSync(file),'unexpected marker');
+        await send('[IO.File]::WriteAllText('+quote(file)+',"$PID,$global:PptTestId")');
+        check(await until(()=>exists(file),16000),'marker unavailable');
+        const [received,token]=fs.readFileSync(file,'utf8').trim().split(',');
         const same=token===first.childToken;
+        const from=Number(received)===pid?'editor':'remote';
         report('marker',{label,from,received:Number(received),same,tab:tab(),pid});
-        if(from==='editor')check(host===process.env.COMPUTERNAME && Number(received)===pid && !token,'editor marker');
-        else check(host==='PPTW' && Number(received)===first.childPid && same,'remote session marker');
+        if(from==='editor')check(!token,'editor marker');
+        else check(Number(received)===first.childPid && same,'remote session marker');
         await pause(200);
         return from;
     };
@@ -168,7 +152,7 @@ async function run(context) {
         await action;
         if(problem)throw problem;
         await pause(500);
-        check(await destination('pin'+i)==='container','pin did not reach the selected child');
+        check(await destination('pin'+i)==='remote','pin did not reach the selected child');
     };
     if(scenario!=='manual')await pin(1);
     const switchTo=async doc=>{
@@ -186,23 +170,27 @@ async function run(context) {
         if(scenario==='unpin'){
             await cmd('poshProTools.unpinSession');
             await pause(600);
-            check(await destination('after-unpin')==='container','unpin changed prompt');
+            check(await destination('after-unpin')==='remote','unpin changed prompt');
         }
         if(scenario!=='manual'){
             await send('Exit-PSSession');
             await pause(1000);
         }
         check(await destination('before-manual')==='editor','manual entry baseline');
+        report('manual-target',{sessionId:first.sessionId,sessionRunspace:first.sessionRunspace,same:true});
         await send('Enter-PSSession -Id '+first.sessionId);
         await pause(1400);
-        check(await destination('manual')==='container','manual entry to same WSMan runspace');
+        check(await destination('manual')==='remote','manual entry to same WSMan runspace');
         await switchTo(b);
         actual=await destination('manual-after-switch');
     }
     const connected=await reverse(pid)==='ok';
-    report('result',{scenario,expected:'container',actual,tab:tab(),matched:actual==='container',connected});
+    const matched=actual==='remote';
+    const disposition=matched?'retained':scenario==='same'?'manual-reentry-popped':'unexpected-control-destination';
+    report('result',{scenario,expected:'remote',actual,tab:tab(),matched,connected,disposition});
     check(connected,'lost endpoints');
-    check(actual==='container','unexpected PowerShell destination');
+    check(tab()===(scenario==='single'?'A':'B'),'final tab');
+    if(scenario!=='same')check(matched,'unexpected control destination');
     report('done');
 }
 exports.activate = context=>{

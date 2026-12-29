@@ -35,19 +35,19 @@ try {
     $listener=$true
     Start-Sleep -Seconds 2
     $bound=([xml]$mgr.Get($locator,0)).Listener
-    if ($bound.Address -ne $selector.Address -or $bound.Port -ne $port -or $bound.Transport -ne 'HTTPS') { throw 'Incorrect listener' }
+    if ($bound.Address -ne $selector.Address -or $bound.Port -ne $port -or $bound.Transport -ne 'HTTPS' -or @($bound.ListeningOn).Count -ne 1 -or $bound.ListeningOn -ne $address) { throw 'Incorrect listener' }
     $bound | Select-Object Address,Port,Transport,ListeningOn | Format-List
     $session=New-PSSession -ComputerName $address -UseSSL -Port $port -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 18000)
     try {
         $remote=Invoke-Command -Session $session { [pscustomobject]@{ pid=$PID; user=$env:USERNAME; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
         if ($remote.pid -eq $PID -or $remote.user -ne $user.Name -or $remote.PSComputerName -ne $address) { throw 'Incorrect session identity' }
         [ordered]@{
-            pid=$remote.pid; host=$remote.host; engine=$remote.engine; network='IPv4 loopback'
+            pid=$remote.pid; host=$remote.host; engine=$remote.engine; network='IPv4 loopback'; bound=$bound.ListeningOn
             port=$port; scheme=$session.Runspace.ConnectionInfo.ConnectionUri.Scheme
             connection=$session.Runspace.ConnectionInfo.GetType().Name
         } | ConvertTo-Json | Tee-Object "$root/reports/endpoint.json"
     } finally { Remove-PSSession $session }
-    if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
+    & "$PSScriptRoot/Run.ps1"
 } finally {
     if ($user) { Remove-LocalUser -SID $user.SID }
     if ($listener) { $mgr.Delete($locator,0) }

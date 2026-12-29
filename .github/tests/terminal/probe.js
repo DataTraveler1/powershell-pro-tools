@@ -109,38 +109,61 @@ async function run(context) {
     };
     const exists=f=>fs.existsSync(f)&&fs.statSync(f).size>0;
     const quote=file=>"'"+file.replace(/'/g,"''")+"'";
-    const servers=new Map();
     const child=async index=>{
-        step='create local child '+index;
+        step='create SSH child '+index;
         const output=path.join(__dirname,'session'+index+'.json');
         check(!fs.existsSync(output),'unexpected fixture file');
-        await send('& '+quote(path.join(__dirname,'LocalSession.ps1'))+' '+index);
+        await send('& '+quote(path.join(__dirname,'SshSession.ps1'))+' '+index);
         check(await until(()=>exists(output),35000),'missing fixture file');
         const data=JSON.parse(fs.readFileSync(output,'utf8'));
         report('child',{index,...data});
-        check(data.pid===pid && data.initialState==='Opened' && data.childEdition==='Desktop' &&
-            data.childPid?.PSComputerName==='localhost' && data.childPid.RunspaceId===data.sessionRunspace &&
-            data.childPid.value>0 && data.childPid.value!==pid && Number.isInteger(data.sessionId),'local child identity');
-        check(/^[0-9a-f-]{36}$/i.test(data.serverRunspace),'missing server identity');
-        servers.set(data.childPid.value,data.serverRunspace);
+        check(data.pid===pid && data.initialState==='Opened' && data.sender && data.transport==='SSHConnectionInfo' &&
+            data.childName===(index===1?'PPTSSHA':'PPTSSHB') && data.computer===data.socket?.address && data.remoteId===data.sessionRunspace && data.established &&
+            data.socket?.pid===data.childPid && data.socket.subsystem==='powershell' &&
+            data.socket.address!==data.socket.peer && data.socket.address!=='127.0.0.1' &&
+            data.childPid>0 && Number.isInteger(data.sessionId),'SSH child identity');
+        identities.set('editor',{pid,runspace:data.runspace});
+        identities.set(data.childName,{pid:data.childPid,runspace:data.serverRunspace});
         await pause(350);
         return data;
     };
-    // Identify the process and its actual server runspace, independently of the pin.
-    const markerPid=async label=>{
+    const identities=new Map();
+    const {execFileSync}=require('node:child_process');
+    const {randomUUID}=require('node:crypto');
+    // Marker files are always local to the selected prompt. No shared directories.
+    const marker=async label=>{
         step=label;
-        const file=path.join(__dirname,'marker'+(++sequence)+'.txt');
-        check(!fs.existsSync(file),'unexpected marker');
-        await send("[IO.File]::WriteAllText("+quote(file)+",([string]$PID+'|'+[Runspace]::DefaultRunspace.InstanceId.ToString()))");
-        check(await until(()=>exists(file),14000),'marker unavailable');
-        const [raw,runspace]=fs.readFileSync(file,'utf8').split('|');
+        const name='marker-'+randomUUID()+'.txt';
+        const local=path.join(__dirname,name),remote='C:\\portable\\'+name;
+        check(!fs.existsSync(local),'unexpected local marker');
+        await send('$f=if($env:COMPUTERNAME -in "PPTSSHA","PPTSSHB"){'+quote(remote)+'}else{'+quote(local)+'};[IO.File]::WriteAllText($f,($env:COMPUTERNAME+"|"+$PID+"|"+[Runspace]::DefaultRunspace.InstanceId.ToString()))');
+        await pause(500);
+        let content,from;
+        check(await until(()=>{
+            if(exists(local)) {
+                from='editor';
+                content=fs.readFileSync(local,'utf8');
+            } else {
+                for(const server of ['PPTSSHA','PPTSSHB']) {
+                    if(!identities.has(server))continue;
+                    try {
+                        content=execFileSync('docker',['exec',server.toLowerCase(),'cmd','/d','/c','type',remote],
+                        {stdio:['ignore','pipe','pipe'],windowsHide:true,encoding:'utf8',timeout:5000});
+                        from=server;
+                        break;
+                    } catch {continue;}
+                }
+            }
+            return !!content;
+        },16000),'marker unavailable');
+        const [host,raw,runspace]=content.trim().split('|');
         const received=Number(raw);
-        check(Number.isSafeInteger(received)&&received>0,'invalid marker');
-        report('marker',{label,received,runspace,tab:tab(),pid});
-        const local=received===pid;
-        check(runspace && runspace===(local?first.runspace:servers.get(received)),'unexpected server identity');
+        report('marker',{label,from,received,runspace,tab:tab(),pid});
+        const expected=identities.get(from);
+        check(host===(from==='editor'?process.env.COMPUTERNAME:from) && expected.pid===received &&
+            expected.runspace===runspace && !!runspace,'unexpected prompt identity');
         await pause(200);
-        return received;
+        return from;
     };
     await acquire();
     const first=await child(1);
@@ -160,29 +183,64 @@ async function run(context) {
         await action;
         if(problem)throw problem;
         await pause(600);
-        check(await markerPid('pin-'+editor)===record.childPid.value,'unexpected pin destination');
+        check(await marker('pin-'+editor)===record.childName,'unexpected pin destination');
     };
     await pin(first,'A');
-    const idle=scenario.startsWith('idle');
-    const delayed=scenario.startsWith('late');
-    if(idle) await pause(2200);
-    const prior=Date.now();
+    // Allow the marker pipeline to finish before testing navigation from an idle prompt.
+    await pause(1700);
     await select(b);
-    await pause(delayed?6100:1600);
-    const early=await markerPid('first-switch');
-    const firstAt=Date.now()-prior;
-    if(!delayed)await pause(4300);
-    const after=await markerPid('at-six-seconds');
-    await pause(2200);
-    const later=await markerPid('at-eight-seconds');
-    const expected=pid;
+    await pause(3500);
+    const away=await marker('first-switch');
+    if(away!=='editor') {
+        await pause(4000);
+        await marker('first-switch-later');
+        throw new Error('expected local before second pin');
+    }
+    await pause(900);
+    const second=await child(2);
+    check(first.sessionRunspace!==second.sessionRunspace && first.childName!==second.childName && first.socket.address!==second.socket.address && first.serverRunspace!==second.serverRunspace,'duplicate session');
+    await pin(second,'B');
+    await pause(1700);
+    await select(a);
+    await pause(3500);
+    check(await marker('return-A')===first.childName,'expected first pin on return to A');
+    const regular=scenario==='ordinary-pair';
+    const retained=scenario==='same-pair';
+    let target=first;
+    if (!regular) {
+        await pause(1000);
+        await send('Exit-PSSession');
+        await pause(1000);
+        check(await marker('after-exit')==='editor','manual exit');
+        const verify=path.join(__dirname,'known.txt');
+        await send("[IO.File]::WriteAllText("+quote(verify)+",(Get-PSSession -Id "+target.sessionId+").Runspace.InstanceId.ToString())");
+        check(await until(()=>exists(verify),10000) && fs.readFileSync(verify,'utf8')===target.sessionRunspace,'changed session before manual entry');
+        report('confirmed',{id:target.sessionId,instance:target.sessionRunspace,same:target===first});
+        await pause(300);
+        await send('Enter-PSSession -Id '+target.sessionId);
+        await pause(1400);
+        check(await marker('manual')===target.childName,'manual entry');
+        if (scenario==='unpin-pair') {
+            await cmd('poshProTools.unpinSession');
+            await pause(600);
+            check(await marker('after-unpin')===target.childName,'unpin disturbed active session');
+        }
+    }
+    await pause(1700);
+    await select(b);
+    await pause(3500);
+    const after=await marker('after-switch');
+    await pause(1400);
+    const later=await marker('after-settle');
+    const expected=regular?second.childName:target.childName;
     const connected=await reverse(pid)==='ok';
     const stable=after===later;
-    const matched=later===expected;
-    report('result',{scenario,expected,early,firstAt,actual:later,after,later,stable,matched,connected,
-        disposition:later===pid?'local':'child'});
-    check(connected && tab()==='B','invalid observation');
-    check([early,after,later].every(x=>x===pid || x===first.childPid.value),'unknown prompt');
+    const matched=after===expected;
+    report('result',{scenario,expected,actual:after,later,stable,matched,connected,retained,
+        disposition:after});
+    check(connected && stable && tab()==='B','unreliable observation');
+    check(after===second.childName || after===target.childName,'unknown prompt');
+    if(!retained)check(matched,'control destination');
     report('done',{measured:true,matched});
 }
 exports.activate = context=>{

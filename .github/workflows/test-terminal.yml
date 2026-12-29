@@ -1,4 +1,4 @@
-name: Observe prompt destinations at intervals after the first switch
+name: Trace commands across two separate private SSH servers in the packaged editor
 on:
   push:
     branches: [test/tools07-remote-package]
@@ -11,7 +11,7 @@ defaults:
 jobs:
   probe:
     if: github.repository == 'DataTraveler1/powershell-pro-tools'
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 24
     strategy:
       fail-fast: false
@@ -39,12 +39,12 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify sources and prepare disposable VS Code
         run: ./.github/tests/terminal/Prepare.ps1
-      - name: Verify local destinations through the public editor commands
-        run: ./.github/tests/terminal/Run.ps1
+      - name: Check two independent server destinations after switching editors
+        run: ./.github/tests/terminal/Ssh.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: first-switch-${{ matrix.extension }}-${{ matrix.keep }}
+          name: ssh-two-${{ matrix.extension }}-${{ matrix.keep }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

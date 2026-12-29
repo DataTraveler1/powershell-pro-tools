@@ -34,7 +34,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
 
     $target = "$extensions/ironmansoftware.powershellprotools-2026.2.1"
     Copy-Item "$root/unpacked/extension" $target -Recurse
-    Copy-Item "$PSScriptRoot/LocalSession.ps1" $probe
+    Copy-Item "$PSScriptRoot/SshSession.ps1" $probe
     Copy-Item "$PSScriptRoot/probe.js" $probe
 
     @{
@@ -82,7 +82,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
     if ($checks | Where-Object {!$_.identical}) { throw 'Settings changed' }
     if (@($events | Where-Object event -eq result).Count -ne 1) { throw 'Missing observation' }
 }
-foreach ($case in 'early1','early2','early3','late1','late2','idle1','idle2') {
+foreach ($case in 'ordinary-pair','same-pair','unpin-pair') {
     try { Invoke-TerminalCase exact ([bool]::Parse($env:KEEP)) -Scenario $case }
     catch {
         $errorsSeen.Add("$case - $($_.Exception.Message)")

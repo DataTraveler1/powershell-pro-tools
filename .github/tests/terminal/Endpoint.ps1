@@ -24,9 +24,17 @@ try {
     if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { throw 'Port in use' }
     # Bind WinRM only to IPv4 loopback. Block inbound traffic to the new port on all network interfaces first.
     $block = New-NetFirewallRule -DisplayName 'Disposable WSMan probe network block' -Direction Inbound -Action Block -Protocol TCP -LocalPort $port
-    $listener = New-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector -ValueSet @{Hostname=$address; CertificateThumbprint=$leaf.Thumbprint;Port=$port}
+    $api = New-Object -ComObject WSMan.Automation
+    $mgr = $api.CreateSession()
+    $resource='http://schemas.microsoft.com/wbem/wsman/1/config/listener'
+    $locator=$api.CreateResourceLocator($resource)
+    $locator.AddSelector('Address', $selector.Address)
+    $locator.AddSelector('Transport', $selector.Transport)
+    $xml = '<Listener xmlns="{0}"><Port>{1}</Port><Hostname>{2}</Hostname><CertificateThumbprint>{3}</CertificateThumbprint></Listener>' -f $resource,$port,$address,$leaf.Thumbprint
+    $null = $mgr.Create($locator,$xml,0)
+    $listener=$true
     Start-Sleep -Seconds 2
-    $bound=Get-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector
+    $bound=([xml]$mgr.Get($locator,0)).Listener
     if ($bound.Address -ne $selector.Address -or $bound.Port -ne $port -or $bound.Transport -ne 'HTTPS') { throw 'Incorrect listener' }
     $bound | Select-Object Address,Port,Transport,ListeningOn | Format-List
     $session=New-PSSession -ComputerName $address -UseSSL -Port $port -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 18000)
@@ -42,7 +50,7 @@ try {
     if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
 } finally {
     if ($user) { Remove-LocalUser -SID $user.SID }
-    if ($listener) { Remove-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector }
+    if ($listener) { $mgr.Delete($locator,0) }
     if ($block) { Remove-NetFirewallRule -Name $block.Name }
     if ($trust) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($trust.Thumbprint)" }
     if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($leaf.Thumbprint)" -DeleteKey }

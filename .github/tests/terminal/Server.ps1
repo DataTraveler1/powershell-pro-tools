@@ -4,6 +4,7 @@ if ($env:COMPUTERNAME -ne 'PPTW' -or !(Test-Path C:\Server.ps1)) { throw 'Privat
 
 $secret = ConvertTo-SecureString ([Console]::ReadLine()) -AsPlainText -Force
 $user = New-LocalUser -Name ProbeRemote -Password $secret
+Add-LocalGroupMember 'Users' -Member $user
 Add-LocalGroupMember 'Remote Management Users' -Member $user
 $null = New-Item -Type Directory -Path C:\Markers
 $acl = Get-Acl C:\Markers
@@ -15,4 +16,4 @@ $leaf = New-SelfSignedCertificate -Subject "CN=$Address" -Type SSLServerAuthenti
 $null = New-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet @{Address='*';Transport='HTTPS'} -ValueSet @{Hostname=[string]$Address;CertificateThumbprint=$leaf.Thumbprint}
 $null = Export-Certificate -Cert $leaf -FilePath C:\leaf.cer
 Write-Host 'Installed short-lived server certificate and WinRM HTTPS listener in container'
-Get-PSSessionConfiguration | Select-Object Name
+Get-PSSessionConfiguration -Name Microsoft.PowerShell | Format-List Name,Permission

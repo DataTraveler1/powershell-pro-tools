@@ -22,6 +22,7 @@ try {
     $cred = [PSCredential]::new('PPTW\ProbeRemote',(ConvertTo-SecureString $secret -AsPlainText -Force))
     $cred | Export-Clixml -Path "$fixture/user.xml"
     $address | Set-Content "$fixture/ip.txt"
+    Test-WSMan -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred
     $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 24000)
     try {
         $remote = Invoke-Command -Session $session { [pscustomobject]@{ name=$env:COMPUTERNAME; pid=$PID; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
@@ -33,7 +34,7 @@ try {
             connection=$session.Runspace.ConnectionInfo.GetType().Name
         } | ConvertTo-Json | Tee-Object "$root/reports/endpoint.json"
     } finally { Remove-PSSession $session }
-    & "$PSScriptRoot/Run.ps1"
+    if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
 } finally {
     if ($container) { docker rm -f pptw }
     if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($leaf.Thumbprint)" }

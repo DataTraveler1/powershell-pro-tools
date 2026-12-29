@@ -1,0 +1,48 @@
+name: Verify local PowerShell editor command delivery
+on:
+  push:
+    branches: [test/tools07-guard-busy]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  observe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0','2026.1.2']
+        timing: [cold,receive]
+        attempt: [1,2]
+    env:
+      PRODUCT: 5c1ab4502ca4317e9e2912c6a1cc8837b7e72338
+      TIMING: ${{ matrix.timing }}
+      ATTEMPT: ${{ matrix.attempt }}
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build the locked candidate and a recording bundle
+        run: ./.github/tests/busy/Prepare.ps1
+      - name: Observe execution and input routing on isolated profiles
+        run: ./.github/tests/busy/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: busy-${{ matrix.extension }}-${{ matrix.timing }}-${{ matrix.attempt }}
+          path: ${{ runner.temp }}/reports/*.json*
+          if-no-files-found: error
+          retention-days: 14

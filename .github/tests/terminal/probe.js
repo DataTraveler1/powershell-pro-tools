@@ -41,7 +41,8 @@ async function run(context) {
     const fixture=JSON.parse(fs.readFileSync(output,'utf8'));
     report('child',fixture);
     check(fixture.pid===pid && fixture.runspace===original && fixture.initialState==='Opened' &&
-        fixture.childPid>0 && fixture.childPid!==pid && fixture.childEdition==='Desktop','child identity');
+        fixture.childPid.PSComputerName==='localhost' && fixture.childPid.RunspaceId===fixture.sessionRunspace &&
+        fixture.childPid.value>0 && fixture.childPid.value!==pid && fixture.childEdition==='Desktop','child identity');
     const sessions=await service.GetSessions();
     const target=sessions.find(x=>x.Id===fixture.sessionId);
     check(target && Number.isSafeInteger(target.Id),'session discovery');

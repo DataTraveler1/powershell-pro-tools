@@ -50,7 +50,17 @@ export class SessionCommands implements ICommand {
     }
 
     private show(session?: Session) {
-        if (session) {
+        const routing = Container.PowerShellService.sessionRouting;
+        this._statusBarItem.command = routing === "failed" ? "poshProTools.pinSession" : undefined;
+        if (routing) {
+            this._statusBarItem.text = routing === "switching"
+                ? "$(sync~spin) Switching PowerShell session…"
+                : "$(warning) Check PowerShell session";
+            this._statusBarItem.tooltip = routing === "switching"
+                ? "Wait for the session switch to finish before typing in the PowerShell console."
+                : "Session switch failed. Check the console, return to the local prompt, then click to select a session.";
+            this._statusBarItem.show();
+        } else if (session) {
             this._statusBarItem.text = `$(pinned) Document pinned to ${session.Name}`;
             this._statusBarItem.tooltip = `${session.ComputerName} (session ${session.Id})`;
             this._statusBarItem.show();
@@ -77,6 +87,7 @@ export class SessionCommands implements ICommand {
         if (!this.pins.owned) {
             const sessions = await service.GetSessions();
             if (!current()) return;
+            this.pins.confirmLocal();
             this.available = (sessions || []).filter(session => !!session);
         }
         if (!current()) return;

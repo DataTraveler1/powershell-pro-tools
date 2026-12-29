@@ -417,6 +417,13 @@ export default class VSCodeService {
                 const matches = vscode.window.terminals.filter(terminal =>
                     !terminal.exitStatus && terminal.name.toLocaleLowerCase() === msg.args.name.toLocaleLowerCase());
                 if (matches.length === 1) {
+                    try {
+                        Container.PowerShellService.checkPrompt(matches[0]);
+                    } catch (error) {
+                        void vscode.window.showErrorMessage(error.message);
+                        callback(JSON.stringify({ success: false, error: error.message }));
+                        break;
+                    }
                     matches[0].sendText(msg.args.text, msg.args.addNewLine);
                 } else {
                     vscode.window.showErrorMessage(matches.length

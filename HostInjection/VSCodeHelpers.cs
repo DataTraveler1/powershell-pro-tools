@@ -32,6 +32,11 @@ namespace PowerShellProTools
             private readonly object _executionOptions;
             private readonly CancellationToken _lifetime;
 
+            // Only the PSES pipeline thread reads or updates these references. A
+            // manually abandoned pin must not keep a closed remote session alive.
+            private WeakReference _enteredFrame;
+            private WeakReference _enteredRunspace;
+
             internal Scheduler(Runspace runspace, CancellationToken lifetime, bool bindToEditor = false)
             {
                 _lifetime = lifetime;
@@ -68,6 +73,28 @@ namespace PowerShellProTools
 
             public object InvokeCommandWithResult(string command) => Invoke(command, _lifetime);
 
+            // PSES creates a new CurrentRunspace frame for each push, even when
+            // Enter-PSSession reuses the same Runspace object and instance ID.
+            private object CurrentFrame(Runspace runspace)
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                try
+                {
+                    var property = _internalHost.GetType().GetProperty("CurrentRunspace", flags);
+                    var frame = property?.GetValue(_internalHost);
+                    if (frame == null || frame.GetType().IsValueType ||
+                        !ReferenceEquals(frame, property.GetValue(_internalHost)))
+                        return null;
+                    var active = frame.GetType().GetProperty("Runspace", flags)?.GetValue(frame);
+                    return ReferenceEquals(active, runspace) ? frame : null;
+                }
+                catch (Exception ex) when (ex is AmbiguousMatchException || ex is TargetInvocationException ||
+                    ex is MemberAccessException || ex is TargetParameterCountException)
+                {
+                    return null;
+                }
+            }
+
             internal IReadOnlyList<object> Invoke(string command, CancellationToken token) =>
                 Invoke(new PSCommand().AddScript(command), token);
 
@@ -101,6 +128,10 @@ namespace PowerShellProTools
                     }
                     if (operation == "Exit")
                     {
+                        var frame = _enteredFrame?.Target;
+                        var entered = _enteredRunspace?.Target;
+                        _enteredFrame = null;
+                        _enteredRunspace = null;
                         // The user may already have left the pin or entered a
                         // different session while the automatic exit was queued.
                         if (expectedSession.HasValue && !host.IsRunspacePushed && ReferenceEquals(host.Runspace, _editor))
@@ -109,15 +140,41 @@ namespace PowerShellProTools
                             throw new InvalidOperationException("No pushed PowerShell session.");
                         if (expectedSession.HasValue && host.Runspace.InstanceId != expectedSession.Value)
                             throw new InvalidOperationException("The active PowerShell session is not the pinned session.");
+                        if (expectedSession.HasValue && (frame == null || !ReferenceEquals(entered, host.Runspace) ||
+                            !ReferenceEquals(frame, CurrentFrame(host.Runspace))))
+                            throw new InvalidOperationException("The pinned session was re-entered or its ownership could not be verified.");
+                        token.ThrowIfCancellationRequested();
                         host.PopRunspace();
                         return;
                     }
                     if (!ReferenceEquals(host.Runspace, _editor))
                         throw new InvalidOperationException("Return to the local PowerShell session first.");
+                    object localFrame = null;
+                    if (operation == "Enter")
+                    {
+                        _enteredFrame = null;
+                        _enteredRunspace = null;
+                        localFrame = CurrentFrame(_editor);
+                        if (localFrame == null)
+                            throw new InvalidOperationException("PowerShell Editor Services cannot identify the current session entry.");
+                        token.ThrowIfCancellationRequested();
+                    }
                     result = (IReadOnlyList<object>)_invokePSCommandMethod.Invoke(_internalHost,
                         new object[] { psCommand, _executionOptions, current });
-                    if (operation == "Enter" && (!host.IsRunspacePushed || host.Runspace.InstanceId != expectedSession))
-                        throw new InvalidOperationException("PowerShell could not enter the selected session.");
+                    if (operation == "Enter")
+                    {
+                        var entered = host.Runspace;
+                        if (!host.IsRunspacePushed || entered.InstanceId != expectedSession)
+                            throw new InvalidOperationException("PowerShell could not enter the selected session.");
+                        // If the child exposes no usable frame, keep the pin visible
+                        // but leave exiting the session to an explicit user action.
+                        var frame = CurrentFrame(entered);
+                        if (frame != null && !ReferenceEquals(frame, localFrame))
+                        {
+                            _enteredFrame = new WeakReference(frame);
+                            _enteredRunspace = new WeakReference(entered);
+                        }
+                    }
                 };
                 var task = (Task)_enqueue.Invoke(_internalHost, new object[] { "PowerShell Pro Tools", null, run, token });
                 task.Wait(token);

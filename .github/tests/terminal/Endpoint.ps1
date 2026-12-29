@@ -1,48 +1,50 @@
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -cne 'DataTraveler1/powershell-pro-tools' -or !$IsWindows) { throw 'Fork Windows job only' }
-$root = $env:RUNNER_TEMP
-$fixture = (New-Item -Type Directory -Path "$root/Wsman").FullName
-$image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
+$root=$env:RUNNER_TEMP
+$fixture=(New-Item -Type Directory "$root/Wsman").FullName
+$address='127.0.0.1'
+$selector=@{Address='IP:127.0.0.1';Transport='HTTPS'}
+$port=36586
 try {
-    # Private Docker NAT only. No host listener, host filesystem sharing or published ports.
-    $container = docker run --pull never -d --name pptw --hostname PPTW --network nat --isolation process $image powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'Start-Sleep -Seconds 1800'
-    $inspect = @(docker inspect pptw | ConvertFrom-Json)[0]
-    $address = $inspect.NetworkSettings.Networks.nat.IPAddress
-    if ($address -notmatch '^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)' -or $inspect.HostConfig.PublishAllPorts -or (docker port pptw)) { throw 'Expected private container with no published ports' }
-    $secret = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) + '!4aZ'
+    $secret=[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))+'!4aZ'
     Write-Host "::add-mask::$secret"
-    docker cp "$PSScriptRoot/Server.ps1" pptw:C:\Server.ps1
-    $secret | docker exec -i pptw powershell.exe -NoLogo -NoProfile -NonInteractive -File C:\Server.ps1 -Address $address
-    docker cp pptw:C:\leaf.cer "$fixture/leaf.cer"
-    # Trust this short-lived, non-CA public leaf only on this ephemeral Windows runner.
-    $leaf = Import-Certificate -FilePath "$fixture/leaf.cer" -CertStoreLocation Cert:\LocalMachine\Root
-    if ($leaf.HasPrivateKey -or $leaf.Subject -ne "CN=$address") { throw 'Unexpected server certificate' }
-    Write-Host 'Verified container certificate identity'
-    $cred = [PSCredential]::new('PPTW\ProbeRemote',(ConvertTo-SecureString $secret -AsPlainText -Force))
-    $cred | Export-Clixml -Path "$fixture/user.xml"
-    $address | Set-Content "$fixture/ip.txt"
+    $cred=[PSCredential]::new("$env:COMPUTERNAME\ProbeRemote",(ConvertTo-SecureString $secret -AsPlainText -Force))
+    $user=New-LocalUser -Name ProbeRemote -Password $cred.Password -AccountExpires (Get-Date).AddHours(1)
+    Add-LocalGroupMember Users -Member $user
+    Add-LocalGroupMember 'Remote Management Users' -Member $user
+    $cred | Export-Clixml "$fixture/user.xml"
+    $markers=(New-Item -Type Directory -Path 'C:\Markers').FullName
+    $acl=Get-Acl $markers
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,'Modify','ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -Path $markers -AclObject $acl
 
-    Test-WSMan -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred
-    $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName ProbeShell -SessionOption (New-PSSessionOption -OpenTimeout 24000 -NoMachineProfile)
+    $leaf = New-SelfSignedCertificate -Subject "CN=$address" -Type SSLServerAuthentication -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddHours(1) -TextExtension @("2.5.29.17={text}IPAddress=$address","2.5.29.19={critical}{text}CA=false")
+    $null = Export-Certificate -Cert $leaf -FilePath "$fixture/leaf.cer"
+    $trust=Import-Certificate -FilePath "$fixture/leaf.cer" -CertStoreLocation Cert:\LocalMachine\Root
+    if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { throw 'Port in use' }
+    # Bind WinRM only to IPv4 loopback. Block inbound traffic to the new port on all network interfaces first.
+    $block = New-NetFirewallRule -DisplayName 'Disposable WSMan probe network block' -Direction Inbound -Action Block -Protocol TCP -LocalPort $port -InterfaceAlias @(Get-NetAdapter | Select-Object -ExpandProperty Name)
+    $listener = New-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector -ValueSet @{Hostname=$address; CertificateThumbprint=$leaf.Thumbprint;Port=$port}
+    Start-Sleep -Seconds 2
+    $bound=Get-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector
+    if ($bound.Address -ne $selector.Address -or $bound.Port -ne $port -or $bound.Transport -ne 'HTTPS') { throw 'Incorrect listener' }
+    $bound | Select-Object Address,Port,Transport,ListeningOn | Format-List
+    $session=New-PSSession -ComputerName $address -UseSSL -Port $port -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 18000)
     try {
-        $remote = Invoke-Command -Session $session { [pscustomobject]@{ name=$env:COMPUTERNAME; pid=$PID; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
-        $uri = $session.Runspace.ConnectionInfo.ConnectionUri
-        if ($remote.name -ne 'PPTW' -or $remote.name -eq $env:COMPUTERNAME -or $remote.PSComputerName -ne $address -or $uri.Scheme -ne 'https' -or $uri.Port -ne 5986) { throw 'Incorrect destination' }
+        $remote=Invoke-Command -Session $session { [pscustomobject]@{ pid=$PID; user=$env:USERNAME; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
+        if ($remote.pid -eq $PID -or $remote.user -ne $user.Name -or $remote.PSComputerName -ne $address) { throw 'Incorrect session identity' }
         [ordered]@{
-            image=$inspect.Image; name=$remote.name; pid=$remote.pid; host=$remote.host; engine=$remote.engine
-            network='Docker NAT'; publishedPorts=0; scheme=$uri.Scheme; port=$uri.Port
+            pid=$remote.pid; host=$remote.host; engine=$remote.engine; network='IPv4 loopback'
+            port=$port; scheme=$session.Runspace.ConnectionInfo.ConnectionUri.Scheme
             connection=$session.Runspace.ConnectionInfo.GetType().Name
         } | ConvertTo-Json | Tee-Object "$root/reports/endpoint.json"
     } finally { Remove-PSSession $session }
     if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
-} catch {
-    if ($container) {
-        docker exec pptw powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WinRM/Operational'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; exit 0"
-    }
-    throw
 } finally {
-    if ($container) { docker rm -f pptw }
-    if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($leaf.Thumbprint)" }
+    if ($user) { Remove-LocalUser -SID $user.SID }
+    if ($listener) { Remove-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector }
+    if ($block) { Remove-NetFirewallRule -Name $block.Name }
+    if ($trust) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($trust.Thumbprint)" }
+    if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($leaf.Thumbprint)" -DeleteKey }
     if (Test-Path "$fixture/user.xml") { Remove-Item -LiteralPath "$fixture/user.xml" }
 }

@@ -1,4 +1,4 @@
-name: Verify private WSMan over HTTPS
+name: Verify loopback WSMan over HTTPS
 on:
   push:
     branches: [test/tools07-remote-wsman]
@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Verify remote session in isolated Windows container
+      - name: Verify isolated runner-local WSMan session
         shell: pwsh
         run: |
           New-Item -Type Directory "$env:RUNNER_TEMP/reports"

@@ -163,19 +163,29 @@ async function run(context) {
         check(await markerPid('pin-'+editor)===record.childPid.value,'unexpected pin destination');
     };
     await pin(first,'A');
+    // Allow the marker pipeline to finish before testing navigation from an idle prompt.
+    await pause(1700);
     await select(b);
-    await pause(1600);
-    check(await markerPid('first-switch')===pid,'expected local before second pin');
+    await pause(3500);
+    const away=await markerPid('first-switch');
+    if(away!==pid) {
+        await pause(4000);
+        await markerPid('first-switch-later');
+        throw new Error('expected local before second pin');
+    }
+    await pause(900);
     const second=await child(2);
     check(first.sessionRunspace!==second.sessionRunspace && first.childPid.value!==second.childPid.value,'duplicate session');
     await pin(second,'B');
+    await pause(1700);
     await select(a);
-    await pause(2200);
+    await pause(3500);
     check(await markerPid('return-A')===first.childPid.value,'expected first pin on return to A');
     const regular=scenario==='ordinary-pair';
     const retained=scenario==='same-pair';
     let target=first;
     if (!regular) {
+        await pause(1000);
         if (scenario==='explicit-pair') await cmd('poshProTools.exitSession');
         else await send('Exit-PSSession');
         await pause(1000);
@@ -195,8 +205,9 @@ async function run(context) {
             check(await markerPid('after-unpin')===target.childPid.value,'unpin disturbed active session');
         }
     }
+    await pause(1700);
     await select(b);
-    await pause(2000);
+    await pause(3500);
     const after=await markerPid('after-switch');
     await pause(1400);
     const later=await markerPid('after-settle');

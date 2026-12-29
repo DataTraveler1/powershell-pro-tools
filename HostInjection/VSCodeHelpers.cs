@@ -25,13 +25,14 @@ namespace PowerShellProTools
         public sealed class Scheduler
         {
             private readonly MethodInfo _invokePSCommandMethod;
+            private readonly MethodInfo _legacyInvoke;
             private readonly MethodInfo _enqueue;
             private readonly Runspace _editor;
             private readonly object _internalHost;
             private readonly object _executionOptions;
             private readonly CancellationToken _lifetime;
 
-            internal Scheduler(Runspace runspace, CancellationToken lifetime)
+            internal Scheduler(Runspace runspace, CancellationToken lifetime, bool bindToEditor = false)
             {
                 _lifetime = lifetime;
                 _editor = runspace;
@@ -40,13 +41,30 @@ namespace PowerShellProTools
                 var type = _internalHost.GetType().Assembly.GetType("Microsoft.PowerShell.EditorServices.Services.PowerShell.Execution.PowerShellExecutionOptions");
                 _executionOptions = Activator.CreateInstance(type);
                 var methods = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public);
+                if (!bindToEditor)
+                {
+                    _invokePSCommandMethod = methods.Single(m => m.Name == "ExecutePSCommandAsync" && m.IsGenericMethodDefinition)
+                        .MakeGenericMethod(typeof(object));
+                    _legacyInvoke = methods.Single(m => m.Name == "ExecutePSCommandAsync" && !m.IsGenericMethodDefinition);
+                    return;
+                }
                 _enqueue = methods.Single(m => m.Name == "ExecuteDelegateAsync" && !m.IsGenericMethodDefinition &&
                     m.GetParameters().Length == 4 && m.GetParameters()[2].ParameterType == typeof(Action<CancellationToken>));
                 _invokePSCommandMethod = methods.Single(m => m.Name == "InvokePSCommand" && m.IsGenericMethodDefinition)
                     .MakeGenericMethod(typeof(object));
             }
 
-            public void InvokeCommand(string command) => Invoke(command, _lifetime);
+            public void InvokeCommand(string command)
+            {
+                if (_legacyInvoke == null)
+                {
+                    Invoke(command, _lifetime);
+                    return;
+                }
+                var psCommand = new PSCommand().AddScript(command);
+                var task = (Task)_legacyInvoke.Invoke(_internalHost, new object[] { psCommand, _lifetime, _executionOptions });
+                task.Wait(_lifetime);
+            }
 
             public object InvokeCommandWithResult(string command) => Invoke(command, _lifetime);
 
@@ -57,6 +75,13 @@ namespace PowerShellProTools
                 string operation = null, CancellationTokenSource pending = null, long expires = 0)
             {
                 token.ThrowIfCancellationRequested();
+                if (_legacyInvoke != null)
+                {
+                    var legacy = (Task<IReadOnlyList<object>>)_invokePSCommandMethod.Invoke(_internalHost,
+                        new object[] { psCommand, token, _executionOptions });
+                    legacy.Wait(token);
+                    return legacy.GetAwaiter().GetResult();
+                }
                 IReadOnlyList<object> result = null;
                 // Inspect the actual frame on the PSES pipeline thread before
                 // submitting a script. Checking from inside the script is too

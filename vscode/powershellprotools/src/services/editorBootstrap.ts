@@ -7,6 +7,12 @@ import { PowerShellSession } from './powerShellSession';
 const bootstrap = String.raw`
 $ErrorActionPreference = 'Stop'
 $request = ConvertFrom-Json $env:PPT_BOOTSTRAP
+$target = [Diagnostics.Process]::GetProcessById([int]$request.pid)
+$client = [Diagnostics.Process]::GetCurrentProcess()
+if ($target.StartTime -gt $client.StartTime -or $target.MainModule.FileName -ne $client.MainModule.FileName) {
+    throw 'PowerShell process changed before startup.'
+}
+$owner = if ($env:OS -eq 'Windows_NT') { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
 $connection = [System.Management.Automation.Runspaces.NamedPipeConnectionInfo]::new([int]$request.pid)
 $connection.OpenTimeout = 5000
 $worker = [runspacefactory]::CreateRunspace($connection)
@@ -15,9 +21,14 @@ try {
     $worker.Open()
     $ps.Runspace = $worker
     $start = {
-        param($expected, $manifest, $name)
+        param($expected, $started, $owner, $manifest, $name)
         $ErrorActionPreference = 'Stop'
-        if ($PID -ne $expected) { throw 'PowerShell session changed.' }
+        if ($PID -ne $expected -or [Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc() -ne $started) {
+            throw 'PowerShell session changed.'
+        }
+        if ($owner -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $owner) {
+            throw 'PowerShell session owner changed.'
+        }
         $editors = @(Get-Runspace | Where-Object {
             $_.RunspaceStateInfo.State -eq 'Opened' -and
             $_.GetType().GetProperty('Host', [Reflection.BindingFlags]'Instance, NonPublic').GetValue($_).Name -eq 'Visual Studio Code Host'
@@ -27,7 +38,8 @@ try {
         [PowerShellProTools.Common.StartPoshToolsServerCommand]::StartEditorSession($name, $editors[0])
         $PID
     }
-    $null = $ps.AddScript($start.ToString()).AddArgument($request.pid).AddArgument($request.manifest).AddArgument($request.name)
+    $null = $ps.AddScript($start.ToString()).AddArgument($request.pid).AddArgument($target.StartTime.ToFileTimeUtc())
+    $null = $ps.AddArgument($owner).AddArgument($request.manifest).AddArgument($request.name)
     $result = $ps.Invoke()
     if ($ps.Streams.Error.Count) { throw $ps.Streams.Error[0] }
     if ($result.Count -ne 1 -or $result[0] -ne $request.pid) { throw 'Unexpected bootstrap response.' }

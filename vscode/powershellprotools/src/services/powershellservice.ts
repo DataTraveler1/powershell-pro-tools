@@ -255,14 +255,10 @@ export class PowerShellService {
             return;
         }
         if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell closed before startup.");
-        const modulePath = (module: string) => {
-            const relative = path.join("Modules", module, module + ".psd1");
-            const packaged = path.join(this.context.extensionPath, relative);
-            const file = fs.existsSync(packaged) ? packaged : path.join(this.context.extensionPath, "src", relative);
-            if (!fs.existsSync(file)) throw new Error("Missing PowerShell Pro Tools module " + module);
-            return file;
-        };
-        const bridge = modulePath("PowerShellProTools.VSCode");
+        const relative = path.join("Modules", "PowerShellProTools.VSCode", "PowerShellProTools.VSCode.psd1");
+        const packaged = path.join(this.context.extensionPath, relative);
+        const bridge = fs.existsSync(packaged) ? packaged : path.join(this.context.extensionPath, "src", relative);
+        if (!fs.existsSync(bridge)) throw new Error("Missing PowerShell Pro Tools host module.");
         await startEditorServer(session, bridge, transport.name);
         this.check(generation);
         if (!isCurrentPowerShellSession(session)) throw new Error("PowerShell was replaced during startup.");

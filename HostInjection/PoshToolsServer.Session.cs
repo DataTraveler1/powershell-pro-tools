@@ -176,7 +176,7 @@ Get-Runspace | Where-Object {
                         string.Join("; ", ps.Streams.Error.Select(error => error.ToString())));
             }
 
-            _sessionScheduler = new IntelliSenseManager.Scheduler(_editorRunspace, _sessionLifetime.Token);
+            _sessionScheduler = new IntelliSenseManager.Scheduler(_editorRunspace, _sessionLifetime.Token, bindToEditor: true);
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
             {
                 timeout.CancelAfter(20000);

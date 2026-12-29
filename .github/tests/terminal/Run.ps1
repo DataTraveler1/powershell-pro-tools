@@ -49,6 +49,7 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
                    '--disable-updates','--disable-telemetry',"--user-data-dir=$user","--extensions-dir=$extensions",$project)
     $lines = 0
     $env:PPT_TRACE = "$profile/trace"
+    $env:PPT_VARIANT = $Scenario -replace '[0-9]',''
     $editor = Start-Process "$root/editor/Code.exe" -ArgumentList $arguments -PassThru -WindowStyle Hidden
     $deadline = [datetime]::UtcNow.AddSeconds(180)
     while (!$editor.HasExited -and [datetime]::UtcNow -lt $deadline) {
@@ -83,7 +84,9 @@ function Invoke-TerminalCase([string]$Mode, [bool]$Enabled, [string]$Scenario=''
     if ($checks | Where-Object {!$_.identical}) { throw 'Settings changed' }
     if (@($events | Where-Object event -eq result).Count -ne 1) { throw 'Missing observation' }
 }
-foreach ($case in 'early1','early2','early3','early4','early5','early6') {
+$cases='normal170','next170','next600','normal600','normal1600','next1600'
+if ($env:KEEP -eq 'false') { [array]::Reverse($cases) }
+foreach ($case in $cases) {
     try { Invoke-TerminalCase trace ([bool]::Parse($env:KEEP)) -Scenario $case }
     catch {
         $errorsSeen.Add("$case - $($_.Exception.Message)")

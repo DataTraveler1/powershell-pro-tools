@@ -1,4 +1,4 @@
-name: Trace elapsed time on the first editor switch
+name: Compare foreground-safe normal and next exit priority in disposable editors
 on:
   push:
     branches: [test/tools07-guard-latency]
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: route-timing-${{ matrix.extension }}-${{ matrix.persistence }}
+          name: route-priority-${{ matrix.extension }}-${{ matrix.persistence }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

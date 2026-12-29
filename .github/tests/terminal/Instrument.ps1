@@ -10,6 +10,38 @@ function Update-TraceSource($path,[string]$anchor,[string]$replacement) {
 internal static class TimingFixture
 {
     static readonly object Gate = new object();
+    public static object Options(object host, string operation)
+    {
+        if (operation != "Exit") return null;
+        var kind = System.Environment.GetEnvironmentVariable("PPT_VARIANT");
+        if (kind != "next") { Emit("priority","Normal"); return null; }
+        var type = host.GetType().Assembly.GetType("Microsoft.PowerShell.EditorServices.Services.PowerShell.Execution.ExecutionOptions");
+        var options = System.Activator.CreateInstance(type);
+        var property = type.GetProperty("Priority");
+        property.SetValue(options, System.Enum.Parse(property.PropertyType,"Next"));
+        if ((bool)type.GetProperty("RequiresForeground").GetValue(options)) throw new System.InvalidOperationException("Foreground prohibited.");
+        Emit("priority",property.GetValue(options).ToString());
+        return options;
+    }
+    public static async void Sample(object host, System.Threading.Tasks.Task task, string operation)
+    {
+        if(operation != "Exit") return;
+        try
+        {
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var obj = host.GetType().GetField("_taskQueue", flags).GetValue(host);
+            var queue = (System.Array)obj.GetType().GetField("_queues", flags).GetValue(obj);
+            var thread = (System.Threading.Thread)host.GetType().GetField("_pipelineThread", flags).GetValue(host);
+            var top = (System.Collections.ICollection)queue.GetValue(0);
+            var regular = (System.Collections.ICollection)queue.GetValue(1);
+            // Counts and scheduling state only. Never inspect queued command bodies.
+            for(int n=0;n<55 && !task.IsCompleted;n++) {
+                Emit("waiting",top.Count+":"+regular.Count+":"+thread.ThreadState);
+                await System.Threading.Tasks.Task.Delay(50).ConfigureAwait(false);
+            }
+        }
+        catch(System.Exception ex) { Emit("sample-error",ex.GetType().Name); }
+    }
     public static void Emit(string signal, string operation=null)
     {
         long now = System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -35,6 +67,7 @@ Update-TraceSource $session 'var remaining = expires -' 'TimingFixture.Emit("exe
 Update-TraceSource $helper 'var task = (Task)_enqueue.Invoke' 'TimingFixture.Emit("enqueue", operation); var task = (Task)_enqueue.Invoke'
 Update-TraceSource $helper 'current.ThrowIfCancellationRequested();' 'TimingFixture.Emit("editor-thread", operation); current.ThrowIfCancellationRequested();'
 Update-TraceSource $helper 'host.PopRunspace();' 'TimingFixture.Emit("pop", operation); host.PopRunspace(); TimingFixture.Emit("popped", operation);'
+Update-TraceSource $helper '"PowerShell Pro Tools", null, run, token });' '"PowerShell Pro Tools", TimingFixture.Options(_internalHost, operation), run, token }); TimingFixture.Sample(_internalHost, task, operation);'
 Update-TraceSource $helper 'task.GetAwaiter().GetResult();' 'task.GetAwaiter().GetResult(); TimingFixture.Emit("return", operation);'
 $transport='vscode/powershellprotools/src/services/sessionTransport.ts'
 $pins='vscode/powershellprotools/src/commands/sessionPins.ts'

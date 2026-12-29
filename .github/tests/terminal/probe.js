@@ -164,18 +164,17 @@ async function run(context) {
         check(await markerPid('pin-'+editor)===record.childPid.value,'unexpected pin destination');
     };
     await pin(first,'A');
-    const idle=scenario.startsWith('idle');
-    const delayed=scenario.startsWith('late');
-    if(idle) await pause(2200);
+    const delay=Number(scenario.replace(/^[a-z]+/,''));
+    check([170,600,1600].includes(delay),'delay');
     const prior=Date.now();
     await select(b);
-    await pause(delayed?6100:1600);
+    await pause(delay);
     const early=await markerPid('first-switch');
     const firstAt=Date.now()-prior;
-    if(!delayed)await pause(4300);
-    const after=await markerPid('at-six-seconds');
-    await pause(2200);
-    const later=await markerPid('at-eight-seconds');
+    await pause(2700);
+    const after=await markerPid('second');
+    await pause(1800);
+    const later=await markerPid('third');
     const expected=pid;
     const connected=await reverse(pid)==='ok';
     const stable=after===later;
@@ -191,10 +190,14 @@ async function run(context) {
     }
     timeline.sort((a,b)=>a.at-b.at);
     const exit=timeline.filter(e=>e.op==='Exit');
-    report('trace',{timeline});
+    const mode=timeline.find(e=>e.signal==='priority')?.op;
+    const expectedMode=scenario.startsWith('next')?'Next':'Normal';
+    check(mode===expectedMode,'incorrect priority');
+    const waiting=timeline.filter(e=>e.signal==='waiting');
+    report('trace',{timeline,mode,delay,waiting:waiting.length});
     report('exit',{exit});
     check(exit.length>0,'missing automatic exit trace');
-    report('result',{scenario,expected,early,firstAt,actual:later,after,later,stable,matched,connected,
+    report('result',{scenario,expected,early,firstAt,delay,mode,actual:later,after,later,stable,matched,connected,
         disposition:later===pid?'local':'child'});
     check(connected && tab()==='B','invalid observation');
     check([early,after,later].every(x=>x===pid || x===first.childPid.value),'unknown prompt');

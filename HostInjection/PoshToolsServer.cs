@@ -798,6 +798,15 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public IEnumerable<Session> GetSessions()
         {
+            if (_sessionScheduler != null)
+            {
+                // Preserve discovery failures (e.g. a pushed remote frame). A failed
+                // query must not look like an empty list to the session picker.
+                return _sessionScheduler.Invoke(@"Microsoft.PowerShell.Core\Get-PSSession -ErrorAction Stop", _sessionLifetime.Token)
+                    .Select(item => new Session((PSSession)(item is PSObject ps ? ps.BaseObject : item)))
+                    .ToArray();
+            }
+
             var json = ExecutePowerShellMainRunspace<string>("Get-PSSession | ForEach-Object { [PowerShellToolsPro.Cmdlets.VSCode.Session]$_ } | ConvertTo-Json -WarningAction SilentlyContinue").FirstOrDefault();
 
             if (json == null)
@@ -817,6 +826,8 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public void RemoveSession(int id)
         {
+            if (_sessionScheduler != null)
+                throw new InvalidOperationException("Select the live PowerShell session before removing it.");
             ExecutePowerShellMainRunspace($"Remove-PSSession -Id {id}");
         }
 

@@ -4,116 +4,95 @@ import { Container } from '../container';
 import { ICommand } from './command';
 import { SessionTreeItem } from '../treeView/sessionTreeView';
 import { Session } from '../types';
+import { SessionPins } from './sessionPins';
 
 export class SessionCommands implements ICommand {
-
-    private _pinnedTextEditors: Map<vscode.Uri, Session>;
-
-    private _runspacePushed: boolean;
+    private pins: SessionPins;
     private _statusBarItem: vscode.StatusBarItem;
+    private available: Session[] = [];
+    private request = 0;
 
     register(context: vscode.ExtensionContext) {
-        context.subscriptions.push(this.EnterSession());
-        context.subscriptions.push(this.RemoveSession());
-        context.subscriptions.push(this.ExitSession());
-        context.subscriptions.push(this.PinSession());
-        context.subscriptions.push(this.UnpinSession());
+        const service = Container.PowerShellService;
+        this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1);
+        this.pins = new SessionPins(service, session => this.show(session));
+        context.subscriptions.push(
+            this.pins,
+            this._statusBarItem,
+            service.onDidChangeConnection(() => {
+                this.available = [];
+                ++this.request;
+            })
+        );
 
-        this._pinnedTextEditors = new Map<vscode.Uri, Session>();
-    }
+        const register = (name: string, action: (node?: SessionTreeItem) => Promise<void>) => {
+            context.subscriptions.push(vscode.commands.registerCommand(name, (node?: SessionTreeItem) => {
+                ++this.request;
+                if (Container.IsInitialized()) return action(node);
+            }));
+        };
 
-    EnterSession() {
-        return vscode.commands.registerCommand('poshProTools.enterSession', async (node: SessionTreeItem) => {
-            if (!Container.IsInitialized()) return;
-
-            await Container.PowerShellService.EnterSession(node.session.Id);
-            this._runspacePushed = true;
-        })
-    }
-
-    RemoveSession() {
-        return vscode.commands.registerCommand('poshProTools.removeSession', async (node: SessionTreeItem) => {
-            if (!Container.IsInitialized()) return;
-
-            Container.PowerShellService.RemoveSession(node.session.Id);
-
-            await vscode.commands.executeCommand('sessionsView.refresh')
-        })
-    }
-
-    ExitSession() {
-        return vscode.commands.registerCommand('poshProTools.exitSession', async () => {
-            if (!Container.IsInitialized()) return;
-
-            await Container.PowerShellService.ExitSession();
-            this._runspacePushed = false;
-        })
-    }
-
-    UnpinSession() {
-        return vscode.commands.registerCommand('poshProTools.unpinSession', async () => {
+        register('poshProTools.enterSession', async node => {
+            if (node?.session) await this.pins.enter(node.session);
+        });
+        register('poshProTools.removeSession', async node => {
+            if (!node?.session) return;
+            await this.pins.remove(node.session);
+            this.available = this.available.filter(session => session.InstanceId !== node.session.InstanceId);
+            await vscode.commands.executeCommand('sessionsView.refresh');
+        });
+        register('poshProTools.exitSession', () => this.pins.exit());
+        register('poshProTools.pinSession', () => this.pickSession());
+        register('poshProTools.unpinSession', async () => {
             const editor = vscode.window.activeTextEditor;
-            if (!editor) return;
-
-            this._pinnedTextEditors.delete(editor.document.uri);
-            this._statusBarItem.hide();
+            if (editor) await this.pins.unpin(editor);
         });
     }
 
-    PinSession() {
-
-        this._statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 1);
-
-        return vscode.commands.registerCommand('poshProTools.pinSession', async () => {
-            if (!Container.IsInitialized()) return;
-
-            const sessions = await Container.PowerShellService.GetSessions();
-            const editor = vscode.window.activeTextEditor;
-
-            if (sessions.length === 0 || (sessions.length === 1 && sessions[0] == null)) {
-                vscode.window.showWarningMessage("No sessions to pin.");
-                return;
-            }
-
-            if (!editor) return;
-
-            const result = await vscode.window.showQuickPick(sessions.map(x => x.Name));
-            if (!result) return;
-
-            const session = sessions.find(x => x.Name === result);
-            if (!session) return;
-
-            this._pinnedTextEditors.set(editor.document.uri, session);
-
-            if (this._runspacePushed) {
-                await Container.PowerShellService.ExitSession();
-                this._runspacePushed = false;
-            }
-
-            await Container.PowerShellService.EnterSession(session.Id);
-            this._runspacePushed = true;
+    private show(session?: Session) {
+        if (session) {
             this._statusBarItem.text = `$(pinned) Document pinned to ${session.Name}`;
+            this._statusBarItem.tooltip = `${session.ComputerName} (session ${session.Id})`;
             this._statusBarItem.show();
+        } else {
+            this._statusBarItem.hide();
+            this._statusBarItem.text = '';
+            this._statusBarItem.tooltip = undefined;
+        }
+    }
 
-            vscode.window.onDidChangeActiveTextEditor(async (editor) => {
-                if (!editor) return;
+    private async pickSession() {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) return;
 
-                if (this._runspacePushed) {
-                    await Container.PowerShellService.ExitSession();
-                    this._runspacePushed = false;
-                    this._statusBarItem.hide();
-                }
+        const service = Container.PowerShellService;
+        const generation = service.sessionId;
+        const revision = this.pins.revision;
+        const request = this.request;
+        const current = () => this.request === request && this.pins.revision === revision &&
+            vscode.window.activeTextEditor === editor && service.sessionId === generation && !!service.processId;
 
-                if (this._pinnedTextEditors.has(editor.document.uri)) {
-                    const session = this._pinnedTextEditors.get(editor.document.uri);
-                    await Container.PowerShellService.EnterSession(session.Id);
+        // Discover in the local editor only. Keep its choices while a pinned child
+        // is active so cancelling a new selection cannot disturb the prompt.
+        if (!this.pins.owned) {
+            const sessions = await service.GetSessions();
+            if (!current()) return;
+            this.available = (sessions || []).filter(session => !!session);
+        }
+        if (!current()) return;
+        if (!this.available.length) {
+            vscode.window.showWarningMessage("No local sessions are available to pin. Return to the local PowerShell console and create a session first.");
+            return;
+        }
 
-                    this._statusBarItem.text = `$(pinned) Document pinned to ${session.Name}`;
-                    this._statusBarItem.show();
-
-                    this._runspacePushed = true;
-                }
-            });
-        })
+        // Display names are not unique. Carry the selected session through to
+        // the host, which checks its identity again before entering it.
+        const choices = this.available.map(session => ({
+            label: session.Name,
+            description: `${session.ComputerName} (session ${session.Id})`,
+            session
+        }));
+        const choice = await vscode.window.showQuickPick(choices, { placeHolder: 'Select the PowerShell session for this document' });
+        if (choice && current()) await this.pins.pin(editor, choice.session);
     }
 }

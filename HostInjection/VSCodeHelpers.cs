@@ -72,7 +72,7 @@ namespace PowerShellProTools
                 Invoke(new PSCommand().AddScript(command), token);
 
             internal IReadOnlyList<object> Invoke(PSCommand psCommand, CancellationToken token,
-                string operation = null, CancellationTokenSource pending = null, long expires = 0)
+                string operation = null, CancellationTokenSource pending = null, long expires = 0, Guid? expectedSession = null)
             {
                 token.ThrowIfCancellationRequested();
                 if (_legacyInvoke != null)
@@ -101,8 +101,14 @@ namespace PowerShellProTools
                     }
                     if (operation == "Exit")
                     {
+                        // The user may already have left the pin or entered a
+                        // different session while the automatic exit was queued.
+                        if (expectedSession.HasValue && !host.IsRunspacePushed && ReferenceEquals(host.Runspace, _editor))
+                            return;
                         if (!host.IsRunspacePushed || !host.Runspace.RunspaceIsRemote)
                             throw new InvalidOperationException("No pushed PowerShell session.");
+                        if (expectedSession.HasValue && host.Runspace.InstanceId != expectedSession.Value)
+                            throw new InvalidOperationException("The active PowerShell session is not the pinned session.");
                         host.PopRunspace();
                         return;
                     }
@@ -110,7 +116,7 @@ namespace PowerShellProTools
                         throw new InvalidOperationException("Return to the local PowerShell session first.");
                     result = (IReadOnlyList<object>)_invokePSCommandMethod.Invoke(_internalHost,
                         new object[] { psCommand, _executionOptions, current });
-                    if (operation == "Enter" && !host.IsRunspacePushed)
+                    if (operation == "Enter" && (!host.IsRunspacePushed || host.Runspace.InstanceId != expectedSession))
                         throw new InvalidOperationException("PowerShell could not enter the selected session.");
                 };
                 var task = (Task)_enqueue.Invoke(_internalHost, new object[] { "PowerShell Pro Tools", null, run, token });

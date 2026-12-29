@@ -23,8 +23,8 @@ try {
             $_.GetType().GetProperty('Host', [Reflection.BindingFlags]'Instance, NonPublic').GetValue($_).Name -eq 'Visual Studio Code Host'
         })
         if ($editors.Count -ne 1) { throw 'Expected one Visual Studio Code host.' }
-        Import-Module -Name $manifest -ErrorAction Stop
-        PowerShellProTools.VSCode\Start-PoshToolsServer -Session -EditorRunspace $editors[0] -PipeName $name
+        Import-Module -Name ([System.Management.Automation.WildcardPattern]::Escape($manifest)) -ErrorAction Stop
+        [PowerShellProTools.Common.StartPoshToolsServerCommand]::StartEditorSession($name, $editors[0])
         $PID
     }
     $null = $ps.AddScript($start.ToString()).AddArgument($request.pid).AddArgument($request.manifest).AddArgument($request.name)

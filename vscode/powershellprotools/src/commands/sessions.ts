@@ -26,9 +26,8 @@ export class SessionCommands implements ICommand {
         return vscode.commands.registerCommand('poshProTools.enterSession', async (node: SessionTreeItem) => {
             if (!Container.IsInitialized()) return;
 
+            await Container.PowerShellService.EnterSession(node.session.Id);
             this._runspacePushed = true;
-
-            Container.PowerShellService.EnterSession(node.session.Id);
         })
     }
 
@@ -46,9 +45,8 @@ export class SessionCommands implements ICommand {
         return vscode.commands.registerCommand('poshProTools.exitSession', async () => {
             if (!Container.IsInitialized()) return;
 
+            await Container.PowerShellService.ExitSession();
             this._runspacePushed = false;
-
-            Container.PowerShellService.ExitSession();
         })
     }
 
@@ -88,12 +86,12 @@ export class SessionCommands implements ICommand {
             this._pinnedTextEditors.set(editor.document.uri, session);
 
             if (this._runspacePushed) {
-                this._runspacePushed = false;
                 await Container.PowerShellService.ExitSession();
+                this._runspacePushed = false;
             }
 
-            this._runspacePushed = true;
             await Container.PowerShellService.EnterSession(session.Id);
+            this._runspacePushed = true;
             this._statusBarItem.text = `$(pinned) Document pinned to ${session.Name}`;
             this._statusBarItem.show();
 
@@ -101,8 +99,8 @@ export class SessionCommands implements ICommand {
                 if (!editor) return;
 
                 if (this._runspacePushed) {
-                    this._runspacePushed = false;
                     await Container.PowerShellService.ExitSession();
+                    this._runspacePushed = false;
                     this._statusBarItem.hide();
                 }
 

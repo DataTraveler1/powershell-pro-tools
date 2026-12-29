@@ -164,7 +164,7 @@ Get-Runspace | Where-Object {
             using (var ps = PowerShell.Create())
             {
                 ps.Runspace = _runspace;
-                var imported = ps.AddCommand("Import-Module").AddParameter("Name", manifest)
+                var imported = ps.AddCommand("Import-Module").AddParameter("Name", WildcardPattern.Escape(manifest))
                     .AddParameter("PassThru").AddParameter("ErrorAction", "Stop").Invoke();
                 // The module probes optional variables with -ErrorAction SilentlyContinue.
                 // HadErrors includes those probes even when import completed normally.
@@ -193,8 +193,8 @@ param($expected, $bridge, $tools)
 if ([Runspace]::DefaultRunspace.InstanceId -ne $expected -or $Host.Name -ne 'Visual Studio Code Host') {
     throw 'PowerShell editor runspace changed during startup.'
 }
-Microsoft.PowerShell.Core\Import-Module -Name $bridge -Global -ErrorAction Stop
-Microsoft.PowerShell.Core\Import-Module -Name $tools -Global -ErrorAction Stop
+Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.WildcardPattern]::Escape($bridge)) -Global -ErrorAction Stop
+Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.WildcardPattern]::Escape($tools)) -Global -ErrorAction Stop
 ", true).AddArgument(_editorRunspace.InstanceId).AddArgument(manifest).AddArgument(tools);
                     _sessionScheduler.Invoke(load, timeout.Token);
                 }
@@ -207,10 +207,45 @@ Microsoft.PowerShell.Core\Import-Module -Name $tools -Global -ErrorAction Stop
             return true;
         }
 
-        public void ExecuteEditorCommand(string command)
+        public void ExecuteEditorCommand(string operation, string value, string version, long expires)
         {
             if (_sessionScheduler == null) throw new InvalidOperationException("A live editor session is required.");
-            _sessionScheduler.Invoke(new PSCommand().AddScript(command).AddCommand("Out-Default"), _sessionLifetime.Token);
+
+            // Bound time in both queues (pipe and PSES). Cancel only a waiting
+            // operation. Once started, packaging or a job can legitimately run longer.
+            var remaining = expires - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (remaining <= 0 || remaining > 10000) throw new TimeoutException("Editor command expired.");
+            using (var pending = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
+            {
+                pending.CancelAfter((int)remaining);
+                var command = new PSCommand().AddScript(@"
+param($operation, $value, $version, $expires, $pending, $expected)
+if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $expires) { throw 'Editor command expired.' }
+if ([Runspace]::DefaultRunspace.InstanceId -ne $expected -or [Runspace]::DefaultRunspace.Debugger.InBreakpoint) {
+    throw 'The PowerShell editor session is unavailable.'
+}
+$pending.CancelAfter(-1)
+$pending.Token.ThrowIfCancellationRequested()
+switch -Exact ($operation) {
+    'ReceiveJob' { Receive-Job -Id ([int]$value) | Out-Default }
+    'DebugJob' { Debug-Job -Id ([int]$value) | Out-Default }
+    'Package' { Merge-Script -ConfigFile $value -Verbose | Out-Default }
+    'Update' { Update-Module -Name $value -RequiredVersion $version -ErrorAction Stop | Out-Default }
+    'Enter' { Enter-PSSession -Id ([int]$value) }
+    'Exit' { Exit-PSSession }
+    'History' {
+        $line = ''
+        $cursor = 0
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+        if ($line.Length) { throw 'Finish editing the current line before inserting history.' }
+        [Microsoft.PowerShell.PSConsoleReadLine]::Insert($value)
+    }
+    default { throw 'Unsupported editor command.' }
+}
+", true).AddArgument(operation).AddArgument(value).AddArgument(version)
+                    .AddArgument(expires).AddArgument(pending).AddArgument(_editorRunspace.InstanceId);
+                _sessionScheduler.Invoke(command, pending.Token);
+            }
         }
 
         public object ConfirmSession(int expectedPid, string challenge)

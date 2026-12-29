@@ -1,5 +1,5 @@
-﻿Import-Module "$PSScriptRoot\PowerShellProTools.VSCode.dll"
-Import-Module "$PSScriptRoot\PowerShellProTools.SharedCommands.dll"
+Import-Module ([System.Management.Automation.WildcardPattern]::Escape("$PSScriptRoot\PowerShellProTools.VSCode.dll"))
+Import-Module ([System.Management.Automation.WildcardPattern]::Escape("$PSScriptRoot\PowerShellProTools.SharedCommands.dll"))
 
 if (Get-Variable -Name vscode -Scope Global -ErrorAction SilentlyContinue) {
     Remove-Variable -Name vscode -Scope Global -Force

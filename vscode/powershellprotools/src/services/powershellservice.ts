@@ -100,8 +100,7 @@ export class PowerShellService {
         return this.debuggers.size > 0 || vscode.debug.activeDebugSession?.type.toLowerCase() === "powershell";
     }
 
-    // Startup uses the console. Do not queue input in a debugger, even when
-    // its PID is the correct one. Resume after the last PowerShell debug session.
+    // Never initialize in the debugger's runspace. Resume after the last PowerShell debug session.
     private deferForDebugger() {
         this.deferred = this.debugging;
         if (this.deferred) Container.Log("Waiting for PowerShell debugging to finish.");
@@ -290,7 +289,8 @@ export class PowerShellService {
         }
         ++this.inFlight;
         try {
-            const timeout = method === "GenerateWinForm" || method === "InstallModule" ? 600000 : 30000;
+            const timeout = method === "GenerateWinForm" || method === "InstallModule" ||
+                method === "ExecuteEditorCommand" ? 600000 : 30000;
             const result = await transport.request(method, args, timeout);
             if (this.transport !== transport || !this.processId) throw new Error("PowerShell session changed.");
             return result;
@@ -309,7 +309,11 @@ export class PowerShellService {
     }
 
     async Package(packageConfig: string): Promise<any> {
-        this.SendTerminalCommand(`Merge-Script -ConfigFile '${packageConfig}' -Verbose`)
+        await this.editorCommand("Package", packageConfig);
+    }
+
+    async UpdateModuleVersion(name: string, version: string) {
+        await this.editorCommand("Update", name, version);
     }
 
     async OpenPsScriptPad(file: string): Promise<any> {
@@ -633,11 +637,11 @@ export class PowerShellService {
     }
 
     async EnterSession(id: number): Promise<void> {
-        Container.PowerShellService.SendTerminalCommand(`Enter-PSSession ${id}`);
+        await this.editorCommand("Enter", id);
     }
 
     async ExitSession(): Promise<void> {
-        Container.PowerShellService.SendTerminalCommand('Exit-PSSession');
+        await this.editorCommand("Exit");
     }
 
     async RemoveSession(id: number): Promise<void> {
@@ -650,7 +654,7 @@ export class PowerShellService {
     }
 
     async DebugJob(id: number): Promise<void> {
-        this.SendTerminalCommand(`Debug-Job -Id ${id}`);
+        await this.editorCommand("DebugJob", id);
     }
 
     async RemoveJob(id: number): Promise<void> {
@@ -658,7 +662,7 @@ export class PowerShellService {
     }
 
     async ReceiveJob(id: number): Promise<void> {
-        await this.SendTerminalCommand(`Receive-Job -Id ${id}`);
+        await this.editorCommand("ReceiveJob", id);
     }
 
     async StopJob(id: number): Promise<void> {
@@ -679,11 +683,18 @@ export class PowerShellService {
         return result.Data;
     }
 
-    async SendTerminalCommand(command: string, addNewLine = true) {
+    async InsertHistory(text: string) {
+        await this.editorCommand("History", text);
+    }
+
+    private async editorCommand(operation: string, value: string | number = "", version = "") {
         if (!this.processId) throw new Error("PowerShell Pro Tools is not connected.");
-        if (this.debugging) throw new Error("Wait for PowerShell debugging to finish before sending console input.");
-        if (!addNewLine) throw new Error("History cannot be inserted into a busy console.");
-        const result = await this.invokeMethod("ExecuteEditorCommand", [command], false);
-        if (result.Error) throw new Error(result.Error);
+        if (this.debugging) throw new Error("Wait for PowerShell debugging to finish.");
+        const args = [operation, value, version, Date.now() + 10000];
+        const result = await this.invokeMethod("ExecuteEditorCommand", args, false);
+        if (result.Error) {
+            Container.Log("Editor command failed. " + result.Error);
+            throw new Error("PowerShell could not complete the command. Check the console and PowerShell Pro Tools output.");
+        }
     }
 }

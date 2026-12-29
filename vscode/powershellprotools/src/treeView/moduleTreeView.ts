@@ -35,8 +35,15 @@ export class ModuleViewProvider extends TreeViewProvider {
 
 	async updateModule(item: Module) {
 		await item.setUpdating(true);
-		await Container.PowerShellService.SendTerminalCommand(`Update-Module -Name '${item.label}' -RequiredVersion '${item.higherVersion}'`);
-		await item.setUpdating(false);
+		try {
+			await Container.PowerShellService.UpdateModuleVersion(item.label, item.higherVersion);
+			await item.setUpdating(false);
+		} catch (error) {
+			item.updating = false;
+			item.contextValue = 'update';
+			ModuleViewProvider.Instance.refresh(item);
+			throw error;
+		}
 	}
 
 	async uninstallModule(item: ModuleVersion) {

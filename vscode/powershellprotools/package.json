@@ -426,7 +426,7 @@
                     "poshProTools.clearScreenAfterLoad": {
                         "type": "boolean",
                         "default": true,
-                        "markdownDescription": "Whether to clear the terminal after loading PowerShell Pro Tools. Set to false to see any errors loading the module."
+                        "deprecationMessage": "PowerShell Pro Tools now starts without writing commands to the console. The console is left intact."
                     }
                 }
             },

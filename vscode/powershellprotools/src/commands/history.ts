@@ -11,7 +11,7 @@ export class HistoryTreeViewCommands implements ICommand {
 
     Command() {
         return vscode.commands.registerCommand('historyView.insert', async (node: HistoryTreeItem) => {
-            Container.PowerShellService.SendTerminalCommand(node.history, false);
+            await Container.PowerShellService.InsertHistory(node.history);
         })
     }
 }

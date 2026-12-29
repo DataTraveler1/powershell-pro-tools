@@ -17,7 +17,6 @@ export interface ISettings {
     signOnSave: boolean;
     signOnSaveCertificate: string;
     excludeAutomaticVariables: boolean;
-    clearScreenAfterLoad: boolean;
     statusBar: {
         performanceVisibility: boolean;
         performanceAlignment: string;
@@ -45,7 +44,6 @@ export function load(): ISettings {
         signOnSave: configuration.get<boolean>("signOnSave", false),
         signOnSaveCertificate: configuration.get<string>("signOnSaveCertificate", ""),
         excludeAutomaticVariables: configuration.get<boolean>("excludeAutomaticVariables", false),
-        clearScreenAfterLoad: configuration.get<boolean>("clearScreenAfterLoad", true),
         statusBar: {
             performanceVisibility: configuration.get<boolean>("statusBar.performanceVisibility", true),
             performanceAlignment: configuration.get<string>("statusBar.performanceAlignment", "left"),

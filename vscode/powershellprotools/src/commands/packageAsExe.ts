@@ -147,6 +147,6 @@ export function packageAsExe() {
             }
         }
 
-        Container.PowerShellService.Package(packageManifest);
+        await Container.PowerShellService.Package(packageManifest);
     });
 }

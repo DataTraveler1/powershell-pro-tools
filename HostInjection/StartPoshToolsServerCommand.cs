@@ -14,19 +14,19 @@ namespace PowerShellProTools.Common
         [Parameter()]
         public SwitchParameter Session { get; set; }
 
-        [Parameter()]
-        public Runspace EditorRunspace { get; set; }
+        // Called from a short-lived local SDK runspace. ConnectSession verifies
+        // the selected editor by reference before scheduling anything in it.
+        public static void StartEditorSession(string pipeName, Runspace editor)
+        {
+            if (editor == null || editor.RunspaceStateInfo.State != RunspaceState.Opened)
+                throw new PSInvalidOperationException("A running Visual Studio Code host is required.");
+            PoshToolsServer.StartSession(pipeName, editor, true);
+        }
 
         protected override void EndProcessing()
         {
             if (Session)
             {
-                if (EditorRunspace != null)
-                {
-                    PoshToolsServer.StartSession(PipeName, EditorRunspace, true);
-                    return;
-                }
-
                 if (Host?.Name != "Visual Studio Code Host" || Runspace.DefaultRunspace == null)
                     throw new PSInvalidOperationException("A session requires the Visual Studio Code host.");
 

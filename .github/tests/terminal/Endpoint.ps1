@@ -23,7 +23,7 @@ try {
     $cred | Export-Clixml -Path "$fixture/user.xml"
     $address | Set-Content "$fixture/ip.txt"
     Test-WSMan -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred
-    $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 24000)
+    $session = New-PSSession -ComputerName $address -UseSSL -Authentication Negotiate -Credential $cred -ConfigurationName ProbeShell -SessionOption (New-PSSessionOption -OpenTimeout 24000)
     try {
         $remote = Invoke-Command -Session $session { [pscustomobject]@{ name=$env:COMPUTERNAME; pid=$PID; host=$Host.Name; engine=$PSVersionTable.PSVersion.ToString() } }
         $uri = $session.Runspace.ConnectionInfo.ConnectionUri
@@ -35,6 +35,11 @@ try {
         } | ConvertTo-Json | Tee-Object "$root/reports/endpoint.json"
     } finally { Remove-PSSession $session }
     if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
+} catch {
+    if ($container) {
+        docker exec pptw powershell.exe -NoLogo -NoProfile -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WinRM/Operational'; Level=2,3} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List Id,Message; Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624,4625} -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{Id=`$_.Id; Account=`$_.Properties[5].Value; LogonType=`$_.Properties[8].Value } }; exit 0"
+    }
+    throw
 } finally {
     if ($container) { docker rm -f pptw }
     if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($leaf.Thumbprint)" }

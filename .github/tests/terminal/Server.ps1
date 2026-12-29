@@ -16,4 +16,7 @@ $leaf = New-SelfSignedCertificate -Subject "CN=$Address" -Type SSLServerAuthenti
 $null = New-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet @{Address='*';Transport='HTTPS'} -ValueSet @{Hostname=[string]$Address;CertificateThumbprint=$leaf.Thumbprint}
 $null = Export-Certificate -Cert $leaf -FilePath C:\leaf.cer
 Write-Host 'Installed short-lived server certificate and WinRM HTTPS listener in container'
-Get-PSSessionConfiguration -Name Microsoft.PowerShell | Format-List Name,Permission
+$sddl = "O:NSG:BAD:P(A;;GA;;;BA)(A;;GA;;;$($user.SID.Value))"
+$null = Register-PSSessionConfiguration -Name ProbeShell -SecurityDescriptorSddl $sddl -Force
+Get-PSSessionConfiguration -Name ProbeShell | Format-List Name,Permission
+Get-Item WSMan:\localhost\Service\RootSDDL | Select-Object Value

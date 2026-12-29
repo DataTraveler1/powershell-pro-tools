@@ -19,6 +19,9 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
         [JsonProperty("handle")]
         public int? Handle { get; set; }
 
+        [JsonProperty("handleScope")]
+        public string HandleScope { get; set; }
+
         [JsonProperty("typeName")]
         public string TypeName { get; set; }
     }
@@ -33,6 +36,9 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
 
         [JsonProperty("handle")]
         public int? Handle { get; set; }
+
+        [JsonProperty("handleScope")]
+        public string HandleScope { get; set; }
 
         [JsonProperty("path")]
         public string[] Path { get; set; }
@@ -85,6 +91,9 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
         [JsonProperty("handle")]
         public int? Handle { get; set; }
 
+        [JsonProperty("handleScope")]
+        public string HandleScope { get; set; }
+
         [JsonProperty("typeName")]
         public string TypeName { get; set; }
 
@@ -119,6 +128,8 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
         public string ApiTypeName => Target?.TypeName ?? GetType().Name;
 
         public int? ApiHandle => Target?.Handle;
+
+        public string ApiHandleScope => Target?.HandleScope;
 
         public object GetApiProperty(string member)
         {
@@ -347,6 +358,7 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
                 {
                     Kind = "target",
                     Handle = vscodeObject.Target.Handle,
+                    HandleScope = vscodeObject.Target.HandleScope,
                     Path = vscodeObject.Target.Path,
                     Value = vscodeObject.Target.TypeName
                 };
@@ -428,6 +440,7 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
             var target = new VSCodeProxyTarget
             {
                 Handle = result.Handle,
+                HandleScope = result.HandleScope,
                 TypeName = result.TypeName
             };
 

@@ -130,14 +130,16 @@ export default class VSCodeService {
             operation: msg.operation || msg.Operation,
             target: target ? {
                 path: target.path || target.Path,
-                handle: target.handle || target.Handle,
+                handle: target.handle ?? target.Handle,
+                handleScope: target.handleScope ?? target.HandleScope,
                 typeName: target.typeName || target.TypeName
             } : undefined,
             member: msg.member || msg.Member,
             arguments: args ? args.map(arg => ({
                 kind: arg.kind || arg.Kind,
                 value: arg.value === undefined ? arg.Value : arg.value,
-                handle: arg.handle || arg.Handle,
+                handle: arg.handle ?? arg.Handle,
+                handleScope: arg.handleScope ?? arg.HandleScope,
                 path: arg.path || arg.Path
             })) : []
         };

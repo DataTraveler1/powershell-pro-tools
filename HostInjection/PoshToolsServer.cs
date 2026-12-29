@@ -576,18 +576,11 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
             ExecutePowerShell("Install-Module PowerShellProTools -Scope CurrentUser -Force -ErrorAction SilentlyContinue");
         }
 
-        public bool DisablePsesIntelliSense(string options)
+        public bool InitializeRapidSense(string options)
         {
             var rsOptions = JsonConvert.DeserializeObject<RapidSenseOptions>(options);
-            ExecutePowerShell($"[PowerShellProTools.IntelliSenseManager]::DisablePsesIntellisense()");
             _rapidSenseService.UpdateCache(rsOptions);
-
             return true;
-        }
-
-        public void EnablePsesIntelliSense()
-        {
-            ExecutePowerShell($"[PowerShellProTools.IntelliSenseManager]::EnablePsesIntelliSense()");
         }
 
         public IEnumerable<Certificate> GetCodeSigningCerts()

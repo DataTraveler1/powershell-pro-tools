@@ -81,22 +81,6 @@ namespace PowerShellProTools
                 _scheduler = new Scheduler(runspace, CancellationToken.None);
             }
         }
-
-        private static SemaphoreSlim semaphoreSlim;
-
-        public static void DisablePsesIntellisense()
-        {
-            var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(m => m.GetName().Name == "Microsoft.PowerShell.EditorServices");
-            var type = assembly.GetType("Microsoft.PowerShell.EditorServices.Services.Symbols.AstOperations");
-            var field = type.GetField("s_completionHandle", BindingFlags.Static | BindingFlags.NonPublic);
-            semaphoreSlim = (SemaphoreSlim)field.GetValue(null);
-            var task = semaphoreSlim.WaitAsync();
-        }
-
-        public static void EnablePsesIntellisense()
-        {
-            semaphoreSlim.Release();
-        }
     }
 
     public static class CommandQueue

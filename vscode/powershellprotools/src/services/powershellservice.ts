@@ -321,18 +321,14 @@ export class PowerShellService {
         return response.Data;
     }
 
-    async DisablePsesIntelliSense(options: RapidSenseOptions): Promise<any> {
-        var response = await this.invokeMethod("DisablePsesIntelliSense", [JSON.stringify(options)]);
-        return response.Data;
-    }
-
-    async EnablePsesIntelliSense(): Promise<any> {
-        var response = await this.invokeMethod("EnablePsesIntelliSense", []);
-        return response.Data;
+    async InitializeRapidSense(options: RapidSenseOptions): Promise<void> {
+        const response = await this.invokeMethod("InitializeRapidSense", [JSON.stringify(options)]);
+        if (response.Error || response.Data !== true) throw new Error("RapidSense cache initialization failed.");
     }
 
     async RefreshCompletionCache(): Promise<any> {
-        var response = await this.invokeMethod("RefreshCompletionCache", []);
+        const response = await this.invokeMethod("RefreshCompletionCache", []);
+        if (response.Error) throw new Error("RapidSense cache refresh failed.");
         return response.Data;
     }
 

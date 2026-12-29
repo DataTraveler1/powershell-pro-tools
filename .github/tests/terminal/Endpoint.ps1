@@ -24,9 +24,9 @@ try {
     if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { throw 'Port in use' }
     # Bind WinRM only to IPv4 loopback. Block inbound traffic to the new port on all network interfaces first.
     $block = New-NetFirewallRule -DisplayName 'Disposable WSMan probe network block' -Direction Inbound -Action Block -Protocol TCP -LocalPort $port
-    $listener = New-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector -ValueSet @{Hostname=$address; CertificateThumbprint=$leaf.Thumbprint;Port=$port}
+    $listener = New-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector -ValueSet @{Hostname=$address; CertificateThumbprint=$leaf.Thumbprint;Port=$port}
     Start-Sleep -Seconds 2
-    $bound=Get-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector
+    $bound=Get-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector
     if ($bound.Address -ne $selector.Address -or $bound.Port -ne $port -or $bound.Transport -ne 'HTTPS') { throw 'Incorrect listener' }
     $bound | Select-Object Address,Port,Transport,ListeningOn | Format-List
     $session=New-PSSession -ComputerName $address -UseSSL -Port $port -Authentication Negotiate -Credential $cred -ConfigurationName Microsoft.PowerShell -SessionOption (New-PSSessionOption -OpenTimeout 18000)
@@ -42,7 +42,7 @@ try {
     if ($env:PSEXT) { & "$PSScriptRoot/Run.ps1" }
 } finally {
     if ($user) { Remove-LocalUser -SID $user.SID }
-    if ($listener) { Remove-WSManInstance -ResourceURI winrm/config/Listener -SelectorSet $selector }
+    if ($listener) { Remove-WSManInstance -ResourceURI http://schemas.microsoft.com/wbem/wsman/1/config/listener -SelectorSet $selector }
     if ($block) { Remove-NetFirewallRule -Name $block.Name }
     if ($trust) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($trust.Thumbprint)" }
     if ($leaf) { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($leaf.Thumbprint)" -DeleteKey }

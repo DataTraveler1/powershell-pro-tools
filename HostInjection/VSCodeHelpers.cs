@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Management.Automation;
+using System.Management.Automation.Host;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
 using System.Threading;
@@ -24,7 +25,8 @@ namespace PowerShellProTools
         public sealed class Scheduler
         {
             private readonly MethodInfo _invokePSCommandMethod;
-            private readonly MethodInfo _invokePSCommandMethodNonGeneric;
+            private readonly MethodInfo _enqueue;
+            private readonly Runspace _editor;
             private readonly object _internalHost;
             private readonly object _executionOptions;
             private readonly CancellationToken _lifetime;
@@ -32,34 +34,64 @@ namespace PowerShellProTools
             internal Scheduler(Runspace runspace, CancellationToken lifetime)
             {
                 _lifetime = lifetime;
+                _editor = runspace;
                 var host = runspace.GetType().GetProperty("Host", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(runspace);
                 _internalHost = host.GetType().GetField("_internalHost", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(host);
                 var type = _internalHost.GetType().Assembly.GetType("Microsoft.PowerShell.EditorServices.Services.PowerShell.Execution.PowerShellExecutionOptions");
                 _executionOptions = Activator.CreateInstance(type);
-                _invokePSCommandMethod = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && m.IsGenericMethodDefinition);
-                _invokePSCommandMethodNonGeneric = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Single(m => m.Name == "ExecutePSCommandAsync" && !m.IsGenericMethodDefinition);
+                var methods = _internalHost.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public);
+                _enqueue = methods.Single(m => m.Name == "ExecuteDelegateAsync" && !m.IsGenericMethodDefinition &&
+                    m.GetParameters().Length == 4 && m.GetParameters()[2].ParameterType == typeof(Action<CancellationToken>));
+                _invokePSCommandMethod = methods.Single(m => m.Name == "InvokePSCommand" && m.IsGenericMethodDefinition)
+                    .MakeGenericMethod(typeof(object));
             }
 
-            public void InvokeCommand(string command)
-            {
-                _lifetime.ThrowIfCancellationRequested();
-                var psCommand = new PSCommand().AddScript(command);
-                var task = (Task)_invokePSCommandMethodNonGeneric.Invoke(_internalHost, new object[] { psCommand, _lifetime, _executionOptions });
-                task.Wait(_lifetime);
-            }
+            public void InvokeCommand(string command) => Invoke(command, _lifetime);
 
             public object InvokeCommandWithResult(string command) => Invoke(command, _lifetime);
 
             internal IReadOnlyList<object> Invoke(string command, CancellationToken token) =>
                 Invoke(new PSCommand().AddScript(command), token);
 
-            internal IReadOnlyList<object> Invoke(PSCommand psCommand, CancellationToken token)
+            internal IReadOnlyList<object> Invoke(PSCommand psCommand, CancellationToken token,
+                string operation = null, CancellationTokenSource pending = null, long expires = 0)
             {
                 token.ThrowIfCancellationRequested();
-                var method = _invokePSCommandMethod.MakeGenericMethod(typeof(object));
-                var task = (Task<IReadOnlyList<object>>)method.Invoke(_internalHost, new object[] { psCommand, token, _executionOptions });
+                IReadOnlyList<object> result = null;
+                // Inspect the actual frame on the PSES pipeline thread before
+                // submitting a script. Checking from inside the script is too
+                // late when a different runspace was pushed while it waited.
+                Action<CancellationToken> run = current =>
+                {
+                    current.ThrowIfCancellationRequested();
+                    var host = (IHostSupportsInteractiveSession)_internalHost;
+                    if (host.Runspace.Debugger.InBreakpoint)
+                        throw new InvalidOperationException("Wait for PowerShell debugging to finish.");
+                    if (pending != null)
+                    {
+                        if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= expires)
+                            throw new TimeoutException("Editor command expired.");
+                        pending.CancelAfter(Timeout.Infinite);
+                        token.ThrowIfCancellationRequested();
+                    }
+                    if (operation == "Exit")
+                    {
+                        if (!host.IsRunspacePushed || !host.Runspace.RunspaceIsRemote)
+                            throw new InvalidOperationException("No pushed PowerShell session.");
+                        host.PopRunspace();
+                        return;
+                    }
+                    if (!ReferenceEquals(host.Runspace, _editor))
+                        throw new InvalidOperationException("Return to the local PowerShell session first.");
+                    result = (IReadOnlyList<object>)_invokePSCommandMethod.Invoke(_internalHost,
+                        new object[] { psCommand, _executionOptions, current });
+                    if (operation == "Enter" && !host.IsRunspacePushed)
+                        throw new InvalidOperationException("PowerShell could not enter the selected session.");
+                };
+                var task = (Task)_enqueue.Invoke(_internalHost, new object[] { "PowerShell Pro Tools", null, run, token });
                 task.Wait(token);
-                return task.GetAwaiter().GetResult();
+                task.GetAwaiter().GetResult();
+                return result;
             }
         }
 

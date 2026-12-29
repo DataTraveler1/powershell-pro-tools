@@ -1,0 +1,37 @@
+name: Measure command safety while the editor prompt is switching
+on:
+  push:
+    branches: [test/tools07-guard-gate-control]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+    working-directory: vscode/powershellprotools
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PRODUCT: 78bed03fc026e76f90558549f5aeb81dca3000fb
+      EXPECT: baseline
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify source identity
+        run: |
+          if ((git log -1 --format=%H HEAD -- .) -cne $env:PRODUCT -and (git rev-parse HEAD^) -cne $env:PRODUCT) { throw 'Wrong source' }
+          git diff --exit-code $env:PRODUCT HEAD -- .
+      - name: Install locked editor dependencies
+        run: npm ci
+      - name: Compile editor extension and check type safety
+        run: npm run compile
+      - name: Exercise a controlled editor queue using the real commands
+        run: node ../../.github/tests/terminal/gate.cjs

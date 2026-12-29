@@ -1,4 +1,4 @@
-name: Measure two destinations after manual re-entry in the packaged editor
+name: Observe prompt destinations at intervals after the first switch
 on:
   push:
     branches: [test/tools07-remote-package]
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: reentry-pair-${{ matrix.extension }}-${{ matrix.keep }}
+          name: first-switch-${{ matrix.extension }}-${{ matrix.keep }}
           path: ${{ runner.temp }}/reports/*.json*
           if-no-files-found: error
           retention-days: 14

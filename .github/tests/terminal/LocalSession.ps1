@@ -8,6 +8,7 @@ try {
     $p = $global:ProbeLocalSession
     $p.Name = @('unused','Moon','River','Sand')[$Index]
     $result.name = $p.Name
+    $result.options = @(Microsoft.PowerShell.Core\Get-PSSession | ForEach-Object { $_.Id })
     $result.initialState = [string]$p.State
     $result.sessionId = $p.Id
     $result.sessionRunspace = $p.Runspace.InstanceId.ToString()

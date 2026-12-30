@@ -1,0 +1,51 @@
+name: Measure remaining time for fresh job requests with an instrumented host
+on:
+  push:
+    branches: [test/tools07-deadline-jobtime]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0','2026.1.2']
+        iteration: [1,2]
+        keep: ['true','false']
+    env:
+      PRODUCT: 3b5cc3c24896e8ba4535a1be2c7ba856b969bcf9
+      KEEP: ${{ matrix.keep }}
+      CONTROL: 3b5cc3c24896e8ba4535a1be2c7ba856b969bcf9
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52662390063
+          github-token: ${{ github.token }}
+      - name: Verify sources and prepare disposable VS Code
+        run: ./.github/tests/terminal/Prepare.ps1
+      - name: Check every job ID and its unread output after each batch
+        run: ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stress-jobtime-${{ matrix.iteration }}-${{ matrix.extension }}-${{ matrix.keep }}
+          path: ${{ runner.temp }}/reports/*
+          if-no-files-found: error
+          retention-days: 14

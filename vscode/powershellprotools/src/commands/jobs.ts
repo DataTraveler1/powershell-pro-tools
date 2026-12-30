@@ -14,30 +14,26 @@ export class JobTreeViewCommands implements ICommand {
 
     Stop() {
         return vscode.commands.registerCommand('jobView.stop', async (node: JobTreeItem) => {
-            if (!Container.IsInitialized()) return;
-            await Container.PowerShellService.StopJob(node.job.Id);
+            await Container.PowerShellService.StopJob(node?.job);
             await vscode.commands.executeCommand('jobView.refresh');
         })
     }
 
     Debug() {
         return vscode.commands.registerCommand('jobView.debug', async (node: JobTreeItem) => {
-            if (!Container.IsInitialized()) return;
-            await Container.PowerShellService.DebugJob(node.job.Id);
+            await Container.PowerShellService.DebugJob(node?.job);
         })
     }
 
     Receive() {
         return vscode.commands.registerCommand('jobView.receive', async (node: JobTreeItem) => {
-            if (!Container.IsInitialized()) return;
-            await Container.PowerShellService.ReceiveJob(node.job.Id);
+            await Container.PowerShellService.ReceiveJob(node?.job);
         })
     }
 
     Remove() {
         return vscode.commands.registerCommand('jobView.remove', async (node: JobTreeItem) => {
-            if (!Container.IsInitialized()) return;
-            await Container.PowerShellService.RemoveJob(node.job.Id);
+            await Container.PowerShellService.RemoveJob(node?.job);
             await vscode.commands.executeCommand('jobView.refresh');
         })
     }

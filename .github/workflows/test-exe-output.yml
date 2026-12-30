@@ -1,0 +1,73 @@
+name: Compare executable publication and embedded content
+on:
+  push:
+    branches: [test/tools08-p2-exe, 'test/tools08-p2-exe-*']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  CANDIDATE: c57d625ba4a6257fc921f8ee85e5617d38f4b27d
+  CONTROL: 1bcf50c1c3dc4fc63b604495dc0d895e76dfb09c
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+jobs:
+  compare:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: ${{ matrix.source }} / ${{ matrix.suite }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [control, candidate]
+        suite: [bundle-on, bundle-off, compiler]
+    env:
+      MODE: ${{ matrix.source }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the isolated compiler diff and select an exact product tree
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          if ((git rev-parse "$env:CANDIDATE^") -ne $env:CONTROL) {throw 'Wrong candidate base'}
+          git diff --exit-code $env:CONTROL $env:CANDIDATE -- . ':!PowerShellToolsPro.Packager/Compiler.cs'
+          git diff --exit-code $env:CANDIDATE HEAD -- . ':!.github/tests/exe08/' ':!.github/workflows/test-exe-output.yml'
+          $sha = if ($env:MODE -eq 'candidate') { $env:CANDIDATE } else { $env:CONTROL }
+          git worktree add --quiet --detach "$env:RUNNER_TEMP/source" $sha
+          if ((git -C "$env:RUNNER_TEMP/source" rev-parse HEAD) -ne $sha) { throw 'Wrong product' }
+          "PRODUCT=$sha" >> $env:GITHUB_ENV
+          "BUNDLE=$($env:SUITE -replace '^bundle-','')" >> $env:GITHUB_ENV
+          "REPORT=$env:RUNNER_TEMP/observed.json" >> $env:GITHUB_ENV
+          $root=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/files08").FullName
+          "FIXTURE=$root" >> $env:GITHUB_ENV
+      - name: Verify the public cmdlet with fresh and pre-existing destinations
+        if: matrix.suite != 'compiler'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location "$env:RUNNER_TEMP/source/PowerShellToolsPro.Cmdlets"
+          dotnet restore PowerShellToolsPro.Cmdlets.csproj --locked-mode
+          dotnet publish PowerShellToolsPro.Cmdlets.csproj -f netstandard2.0 -c Release --no-restore -p:SkipPowerShellProToolsPostBuild=true -o "$env:RUNNER_TEMP/module"
+          git diff --exit-code HEAD
+          & "$env:GITHUB_WORKSPACE/.github/tests/exe08/names.ps1"
+      - name: Compare publication failure, output retention and scratch state
+        if: matrix.suite == 'compiler'
+        run: |
+          $PSNativeCommandUseErrorActionPreference=$true
+          Set-Location "$env:RUNNER_TEMP/source/PowerShellToolsPro.Packager"
+          dotnet restore --locked-mode
+          dotnet build -c Release --no-restore -p:SignAssembly=false
+          git diff --exit-code -- packages.lock.json
+          Set-Location "$env:RUNNER_TEMP/source"
+          & "$env:GITHUB_WORKSPACE/.github/tests/exe08/compiler.ps1"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exe-output-${{ matrix.source }}-${{ matrix.suite }}
+          path: ${{ runner.temp }}/observed.json
+          if-no-files-found: error
+          retention-days: 14

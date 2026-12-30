@@ -1,0 +1,50 @@
+name: Stress the packaged PowerShell console guard in a single long-lived session
+on:
+  push:
+    branches: [test/tools07-stress-guard]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && github.ref == 'refs/heads/test/tools07-stress-guard'
+    runs-on: windows-latest
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0','2026.1.2']
+        keep: ['true','false']
+    env:
+      PRODUCT: 5c1ab4502ca4317e9e2912c6a1cc8837b7e72338
+      KEEP: ${{ matrix.keep }}
+      CONTROL: 5c1ab4502ca4317e9e2912c6a1cc8837b7e72338
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52621330716
+          github-token: ${{ github.token }}
+      - name: Verify sources and prepare disposable VS Code
+        run: ./.github/tests/terminal/Prepare.ps1
+      - name: Check 32 held or rejected routes, recovery and replay across repeated editor changes
+        run: ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stress-guard-${{ matrix.extension }}-${{ matrix.keep }}
+          path: ${{ runner.temp }}/reports/*.json*
+          if-no-files-found: error
+          retention-days: 14

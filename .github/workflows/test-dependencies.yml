@@ -1,0 +1,107 @@
+name: Validate dependency graphs and shipped VSIX on Windows
+on:
+  push:
+    branches: [test/tools08-p2-dependencies-confirm]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BATCH: 'A1,A2,A3,A5,A6,B2,combined'
+  DOTNET_CLI_UI_LANGUAGE: en-US
+  SIGNING_CODE: 'false'
+  BASE_SHA: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  PRODUCT_SHA: c03ac9aa085ebb0300c215bcf29d00452d12f8f5
+
+jobs:
+  graph:
+    name: Recompute MSBuild dependencies and verify grouped manifest changes
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && github.ref == 'refs/heads/test/tools08-p2-dependencies-confirm'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: 10.0.x
+      - name: Check product provenance and committed graph
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT_SHA HEAD -- . ':!.github/'
+          ./.github/tests/build33/Check-Scope.ps1
+          git diff --stat $env:BASE_SHA $env:PRODUCT_SHA
+          dotnet --version
+          dotnet restore PowerShellProTools.Host.Tests/PowerShellProTools.Host.Tests.csproj --locked-mode -v quiet
+          git diff --exit-code -- '*/packages.lock.json'
+          dotnet restore PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj --locked-mode
+      - name: Reconstruct the graph from the project references
+        if: always()
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore PowerShellToolsPro.MsBuild/PowerShellToolsPro.MsBuild.csproj --force-evaluate
+          $lock = Get-Content PowerShellToolsPro.MsBuild/packages.lock.json -Raw
+          if ($lock -match 'YamlDotNet|Microsoft\.Build\.Tasks\.Core' -or $lock -notmatch 'Newtonsoft.Json') { throw 'Check combined lock' }
+          $graph = ($lock | ConvertFrom-Json -AsHashtable).dependencies.Values
+          foreach ($target in $graph) {
+            if ($target['Newtonsoft.Json'].resolved -ne '13.0.1') { throw 'Incorrect Json.NET selection' }
+          }
+          Set-Content provenance.txt -Value @($env:BASE_SHA, $env:PRODUCT_SHA, $env:GITHUB_SHA)
+          git diff --exit-code -- Common/packages.lock.json HostInjection/packages.lock.json PowerShellToolsPro.Cmdlets/packages.lock.json PowerShellToolsPro.MsBuild/packages.lock.json
+      - name: Preserve the runner result with both source revisions
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tools08-p2-dependency-restore
+          retention-days: 14
+          path: |
+            provenance.txt
+            PowerShellToolsPro.MsBuild/packages.lock.json
+
+  extension:
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [locked, fresh]
+    name: Compare ${{ matrix.install }} resolution with the VSIX
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && github.ref == 'refs/heads/test/tools08-p2-dependencies-confirm'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '12.22.12'
+          package-manager-cache: false
+      - name: Record the legacy runtime for smoke tests
+        run: '"NODE12=$((Get-Command node.exe).Source)" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped
+          run-id: 52704135400
+          github-token: ${{ github.token }}
+      - name: Verify installed, locked and bundled modules in independent checkouts
+        run: ./.github/tests/build33/Verify-Extension.ps1 -Mode '${{ matrix.install }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: tools08-p2-dependencies-${{ matrix.install }}
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: error
+          retention-days: 14

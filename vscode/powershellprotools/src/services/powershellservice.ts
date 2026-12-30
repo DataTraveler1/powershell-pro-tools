@@ -662,24 +662,41 @@ export class PowerShellService {
     }
 
     async GetJobs(): Promise<Array<Job>> {
-        var result = await this.invokeMethod("GetJobs", []);
-        return result.Data;
+        const connection = this.sessionId;
+        const result = await this.invokeMethod("GetJobs", []);
+        this.check(connection);
+        if (result.Error || !Array.isArray(result.Data)) {
+            Container.Log("PowerShell job discovery failed. " + result.Error);
+            throw new Error("Could not list jobs. Check the PowerShell console and refresh the Jobs view.");
+        }
+        return result.Data.map((job: Job) => ({ ...job, ConnectionId: connection }));
     }
 
-    async DebugJob(id: number): Promise<void> {
-        await this.editorCommand("DebugJob", id);
+    private async jobCommand(operation: "DebugJob" | "RemoveJob" | "ReceiveJob" | "StopJob", job: Job) {
+        // A replacement PowerShell session can reuse a job number. The host
+        // checks the instance again in the editor runspace before acting.
+        if (job?.ConnectionId !== this.sessionId || !Number.isSafeInteger(job.Id) || job.Id <= 0 ||
+            typeof job.InstanceId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(job.InstanceId) ||
+            job.InstanceId === "00000000-0000-0000-0000-000000000000") {
+            throw new Error("PowerShell job selection is no longer valid. Refresh the Jobs view and select the job again.");
+        }
+        await this.editorCommand(operation, String(job.Id), job.InstanceId);
     }
 
-    async RemoveJob(id: number): Promise<void> {
-        await this.invokeMethod("RemoveJob", [id]);
+    async DebugJob(job: Job): Promise<void> {
+        await this.jobCommand("DebugJob", job);
     }
 
-    async ReceiveJob(id: number): Promise<void> {
-        await this.editorCommand("ReceiveJob", id);
+    async RemoveJob(job: Job): Promise<void> {
+        await this.jobCommand("RemoveJob", job);
     }
 
-    async StopJob(id: number): Promise<void> {
-        await this.invokeMethod("StopJob", [id]);
+    async ReceiveJob(job: Job): Promise<void> {
+        await this.jobCommand("ReceiveJob", job);
+    }
+
+    async StopJob(job: Job): Promise<void> {
+        await this.jobCommand("StopJob", job);
     }
 
     async FindModule(module: string): Promise<Array<string>> {

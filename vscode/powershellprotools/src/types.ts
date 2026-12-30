@@ -159,6 +159,8 @@ export class Session {
 
 export class Job {
     Id: number;
+    InstanceId: string;
+    ConnectionId: number;
     Name: string;
     Type: string;
     State: string;

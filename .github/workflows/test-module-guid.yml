@@ -1,0 +1,44 @@
+name: Verify PowerShellProTools module identity
+on:
+  push:
+    branches: [test/tools07-margin-full]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  BASE: 73d0c4afcf90e1678c5dee981d6c74e97bb274f1
+  FIX: 3e724b6e61577d8f0cd094353aee5456db328858
+  ALL27: 5c4c9ac6df64b46ec6b35eb2433dc0303972525e
+  COMBINED: 1bcf50c1c3dc4fc63b604495dc0d895e76dfb09c
+  ALL29: e524fbd8990af907679b61947e0d7fb4c364cedb
+  PRO_FIX: a467bc240b4891455f233bb1269bd81a90603320
+  ALL28: f21170f036f0f699f2aeebcba764c651c53efef2
+  LOCK_FIX: 62de5c5f1fd6a655484aa344e7277c0afa03130c
+  WANTED: '37287b9c-12a6-455a-a89f-a8881bd97747'
+  GALLERY: 'b19b037a-cc98-4895-8750-5be57f29616b'
+
+jobs:
+  generation:
+    name: Compare GUID generation before and after on both bases
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check product revisions
+      run: ./.github/tests/module-guid/Check-Source.ps1
+    - name: Check missing, repeated, stale, alternate and future outputs
+      run: |
+        Install-Module Microsoft.PowerShell.PlatyPS -RequiredVersion 1.0.1 -Scope CurrentUser -Force -AllowClobber
+        ./.github/tests/module-guid/Test-Generator.ps1

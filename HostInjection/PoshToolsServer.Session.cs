@@ -207,6 +207,19 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
             return true;
         }
 
+        internal static int GetEditorCommandTimeout(long expires, long now)
+        {
+            const int maxWait = 10000;
+            // Date.now() can read one millisecond ahead of the host clock.
+            // Accept that difference without extending the queue budget.
+            const int clockTolerance = 1;
+            // Check the ordering as well as the difference in case subtraction wraps.
+            var remaining = unchecked(expires - now);
+            if (expires <= now || remaining <= 0 || remaining > maxWait + clockTolerance)
+                throw new TimeoutException("Editor command expired.");
+            return Math.Min((int)remaining, maxWait);
+        }
+
         public void ExecuteEditorCommand(string operation, string value, string version, long expires)
         {
             if (_sessionScheduler == null) throw new InvalidOperationException("A live editor session is required.");
@@ -225,11 +238,11 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
 
             // Bound time in both queues (pipe and PSES). Cancel only a waiting
             // operation. Once started, packaging or a job can legitimately run longer.
-            var remaining = expires - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (remaining <= 0 || remaining > 10000) throw new TimeoutException("Editor command expired.");
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var remaining = GetEditorCommandTimeout(expires, now);
             using (var pending = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
             {
-                pending.CancelAfter((int)remaining);
+                pending.CancelAfter(remaining);
                 var command = new PSCommand().AddScript(@"
 param($operation, $value, $version)
 if ($operation -in 'Enter', 'RemoveSession') {
@@ -258,7 +271,7 @@ switch -Exact -CaseSensitive ($operation) {
     default { throw 'Unsupported editor command.' }
 }
 ", true).AddArgument(operation).AddArgument(value).AddArgument(version);
-                var result = _sessionScheduler.Invoke(command, pending.Token, operation, pending, expires, expectedSession);
+                var result = _sessionScheduler.Invoke(command, pending.Token, operation, pending, now + remaining, expectedSession);
                 if (operation == "RemoveSession" && (result?.Count != 1 || result[0]?.ToString() != "Removed"))
                     throw new InvalidOperationException("PowerShell did not confirm session removal.");
             }

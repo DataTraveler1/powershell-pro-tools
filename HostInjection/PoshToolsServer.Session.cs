@@ -243,6 +243,10 @@ $job = $selected[0]
 switch -Exact -CaseSensitive ($operation) {
     'ReceiveJob' { Microsoft.PowerShell.Core\Receive-Job -Job $job | Out-Default }
     'DebugJob' { Microsoft.PowerShell.Core\Debug-Job -Job $job -ErrorAction Stop | Out-Default }
+    'StopJob' {
+        Microsoft.PowerShell.Core\Stop-Job -Job $job -ErrorAction Stop
+        if ($job.JobStateInfo.State -ne 'Stopped') { throw 'The selected PowerShell job did not stop.' }
+    }
     'RemoveJob' {
         Microsoft.PowerShell.Core\Remove-Job -Job $job -ErrorAction Stop
         foreach ($remaining in (Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop)) {
@@ -278,7 +282,8 @@ $instanceId.ToString('D')
             using (var pending = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
             {
                 pending.CancelAfter(remaining);
-                var jobCommand = operation == "ReceiveJob" || operation == "DebugJob" || operation == "RemoveJob";
+                var jobCommand = operation == "ReceiveJob" || operation == "DebugJob" ||
+                    operation == "StopJob" || operation == "RemoveJob";
                 var command = jobCommand ? CreateJobCommand(operation, value, version) : new PSCommand().AddScript(@"
 param($operation, $value, $version)
 if ($operation -in 'Enter', 'RemoveSession') {

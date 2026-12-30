@@ -885,6 +885,13 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public IEnumerable<PSJob> GetJobs()
         {
+            if (_sessionScheduler != null)
+            {
+                return _sessionScheduler.Invoke(@"Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop", _sessionLifetime.Token)
+                    .Select(item => new PSJob((Job)(item is PSObject ps ? ps.BaseObject : item)))
+                    .ToArray();
+            }
+
             var json = ExecutePowerShellMainRunspace<string>("Get-Job | ForEach-Object { [PowerShellToolsPro.Cmdlets.VSCode.PSJob]$_ } | ConvertTo-Json -WarningAction SilentlyContinue").FirstOrDefault();
 
             if (json == null)
@@ -904,11 +911,15 @@ $RS.Events.SubscribeEvent($null, 'PowerShell.OnIdle',  'PowerShell.OnIdle', $nul
 
         public void RemoveJob(int id)
         {
+            if (_sessionScheduler != null)
+                throw new InvalidOperationException("Select a current PowerShell job before removing it.");
             ExecutePowerShellMainRunspace($"Remove-Job -Id {id}");
         }
 
         public void StopJob(int id)
         {
+            if (_sessionScheduler != null)
+                throw new InvalidOperationException("Select a current PowerShell job before stopping it.");
             ExecutePowerShell($"Stop-Job -Id {id}");
         }
 

@@ -10,6 +10,7 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
         public PSJob(System.Management.Automation.Job job)
         {
             Id = job.Id;
+            InstanceId = job.InstanceId.ToString("D");
             Name = job.Name;
             Type = job.PSJobTypeName;
             State = job.JobStateInfo.State.ToString();
@@ -18,6 +19,7 @@ namespace PowerShellToolsPro.Cmdlets.VSCode
         }
 
         public int Id { get; set; }
+        public string InstanceId { get; set; }
         public string Name { get; set; }
         public string Type { get; set; }
         public string State { get; set; }

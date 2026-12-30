@@ -5,6 +5,7 @@ using PowerShellProTools.Host;
 using PowerShellToolsPro.Cmdlets.VSCode;
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
@@ -221,6 +222,39 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
             return Math.Min((int)remaining, maxWait);
         }
 
+        private static PSCommand CreateJobCommand(string operation, string value, string version)
+        {
+            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0 ||
+                value != id.ToString(CultureInfo.InvariantCulture) ||
+                !Guid.TryParseExact(version, "D", out var instanceId) || instanceId == Guid.Empty ||
+                !string.Equals(instanceId.ToString("D"), version, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("A PowerShell job ID and instance ID are required.");
+
+            // Job numbers can be reused. Resolve the selection on the editor thread
+            // after the queue wait and pass the same object to the requested cmdlet.
+            return new PSCommand().AddScript(@"
+param($operation, $id, $instanceId)
+$selected = @(Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop |
+    Microsoft.PowerShell.Core\Where-Object { $_.Id -eq $id })
+if ($selected.Count -ne 1 -or $selected[0].InstanceId -ne $instanceId) {
+    throw 'The selected PowerShell job has changed.'
+}
+$job = $selected[0]
+switch -Exact -CaseSensitive ($operation) {
+    'ReceiveJob' { Microsoft.PowerShell.Core\Receive-Job -Job $job | Out-Default }
+    'DebugJob' { Microsoft.PowerShell.Core\Debug-Job -Job $job -ErrorAction Stop | Out-Default }
+    'RemoveJob' {
+        Microsoft.PowerShell.Core\Remove-Job -Job $job -ErrorAction Stop
+        foreach ($remaining in (Microsoft.PowerShell.Core\Get-Job -ErrorAction Stop)) {
+            if ($remaining.InstanceId -eq $instanceId) { throw 'The selected PowerShell job was not removed.' }
+        }
+    }
+    default { throw 'Unsupported job command.' }
+}
+$instanceId.ToString('D')
+", true).AddArgument(operation).AddArgument(id).AddArgument(instanceId);
+        }
+
         public void ExecuteEditorCommand(string operation, string value, string version, long expires)
         {
             if (_sessionScheduler == null) throw new InvalidOperationException("A live editor session is required.");
@@ -244,7 +278,8 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
             using (var pending = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token))
             {
                 pending.CancelAfter(remaining);
-                var command = new PSCommand().AddScript(@"
+                var jobCommand = operation == "ReceiveJob" || operation == "DebugJob" || operation == "RemoveJob";
+                var command = jobCommand ? CreateJobCommand(operation, value, version) : new PSCommand().AddScript(@"
 param($operation, $value, $version)
 if ($operation -in 'Enter', 'RemoveSession') {
     $selected = Microsoft.PowerShell.Core\Get-PSSession -Id ([int]$value) -ErrorAction Stop
@@ -253,8 +288,6 @@ if ($operation -in 'Enter', 'RemoveSession') {
     }
 }
 switch -Exact -CaseSensitive ($operation) {
-    'ReceiveJob' { Receive-Job -Id ([int]$value) | Out-Default }
-    'DebugJob' { Debug-Job -Id ([int]$value) | Out-Default }
     'Package' { Merge-Script -ConfigFile $value -Verbose | Out-Default }
     'Update' { Update-Module -Name $value -RequiredVersion $version -ErrorAction Stop | Out-Default }
     'Enter' { Microsoft.PowerShell.Core\Enter-PSSession -Session $selected -ErrorAction Stop }
@@ -273,6 +306,8 @@ switch -Exact -CaseSensitive ($operation) {
 }
 ", true).AddArgument(operation).AddArgument(value).AddArgument(version);
                 var result = _sessionScheduler.Invoke(command, pending.Token, operation, pending, now + remaining, expectedSession);
+                if (jobCommand && (result?.Count != 1 || !string.Equals(result[0]?.ToString(), version, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("PowerShell did not confirm the selected job operation.");
                 if (operation == "RemoveSession" && (result?.Count != 1 || result[0]?.ToString() != "Removed"))
                     throw new InvalidOperationException("PowerShell did not confirm session removal.");
             }

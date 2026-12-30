@@ -1,0 +1,62 @@
+name: Check the packaged 50 ms deadline margin against the previous host
+on:
+  push:
+    branches: [test/tools07-margin-live]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && github.ref == 'refs/heads/test/tools07-margin-live'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        extension: ['2025.4.0','2026.1.2']
+        keep: ['true','false']
+    env:
+      PRODUCT: 1bcf50c1c3dc4fc63b604495dc0d895e76dfb09c
+      CANDIDATE_HASH: 9D8213FD738D4DF61669833B7DEB6388400A018836589400E791C33D6149B733
+      CANDIDATE_HOST: A6A3DFAB5F53F2365CEF6AF3E5085C68160007158E4A2E6C98498100D8E750F4
+      KEEP: ${{ matrix.keep }}
+      CONTROL: 5c1ab4502ca4317e9e2912c6a1cc8837b7e72338
+      PSEXT: ${{ matrix.extension }}
+      EDITOR: '1.151.1'
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52621330716
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: PowerShellTools.VSCode
+          path: ${{ runner.temp }}/candidate-input
+          run-id: 52665498279
+          github-token: ${{ github.token }}
+      - name: Verify sources and prepare disposable VS Code
+        run: ./.github/tests/terminal/Prepare.ps1
+      - name: Check held prompts, deadlines and unread output across two host versions
+        run: ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: margin-live-${{ matrix.extension }}-${{ matrix.keep }}
+          path: ${{ runner.temp }}/reports/*.json*
+          if-no-files-found: error
+          retention-days: 14

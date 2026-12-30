@@ -1,7 +1,7 @@
 name: Check repeated Read-Host, job delivery, expiry and history on one console
 on:
   push:
-    branches: [test/tools07-stress-busy-v2]
+    branches: [test/tools07-stress-busy-v3]
 permissions:
   contents: read
   actions: read

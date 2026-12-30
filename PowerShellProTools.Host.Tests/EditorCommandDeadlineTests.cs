@@ -18,6 +18,9 @@ namespace PowerShellToolsPro.Test
         [InlineData(9999, 9999)]
         [InlineData(10000, 10000)]
         [InlineData(10001, 10000)]
+        [InlineData(10002, 10000)]
+        [InlineData(10049, 10000)]
+        [InlineData(10050, 10000)]
         public void PreservesRemainingTimeAndCapsClockSkew(int remaining, int expected)
         {
             Assert.Equal(expected, GetTimeout(Now + remaining, Now));
@@ -26,7 +29,7 @@ namespace PowerShellToolsPro.Test
         [Theory]
         [InlineData(-1)]
         [InlineData(0)]
-        [InlineData(10002)]
+        [InlineData(10051)]
         [InlineData(12500)]
         public void RejectsExpiredOrExcessiveDeadlines(int remaining)
         {

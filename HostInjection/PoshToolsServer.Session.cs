@@ -210,9 +210,10 @@ Microsoft.PowerShell.Core\Import-Module -Name ([System.Management.Automation.Wil
         internal static int GetEditorCommandTimeout(long expires, long now)
         {
             const int maxWait = 10000;
-            // Date.now() can read one millisecond ahead of the host clock.
-            // Accept that difference without extending the queue budget.
-            const int clockTolerance = 1;
+            // Date.now() can lead the host clock by several milliseconds.
+            // Allow small differences at receipt only. Both the timer and
+            // the editor-thread cutoff still use the capped queue budget.
+            const int clockTolerance = 50;
             // Check the ordering as well as the difference in case subtraction wraps.
             var remaining = unchecked(expires - now);
             if (expires <= now || remaining <= 0 || remaining > maxWait + clockTolerance)

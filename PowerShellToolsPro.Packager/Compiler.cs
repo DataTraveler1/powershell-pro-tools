@@ -39,6 +39,26 @@ namespace PowerShellToolsPro.Packager
         public string BuildSingleFileExecutable(StageResult previousStage, string outputDirectory, PackageConfig config, string rootFile)
         {
             var script = previousStage.OutputFileName;
+
+            // Use one basename for the SDK project and its expected executable.
+            // A script name may itself contain "ps1", e.g. Reportps1.ps1.
+            var assemblyName = Path.GetFileNameWithoutExtension(script);
+            if (!string.IsNullOrEmpty(config.OutputName))
+            {
+                assemblyName = config.OutputName;
+                if (assemblyName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    assemblyName = assemblyName.Substring(0, assemblyName.Length - ".exe".Length);
+                }
+            }
+
+            if (string.IsNullOrEmpty(assemblyName) || Path.GetFileName(assemblyName) != assemblyName)
+            {
+                throw new InvalidOperationException("The package output name must be a file name without a directory.");
+            }
+
+            var projectName = assemblyName + ".csproj";
+
             var tempDirectory = Path.Combine(outputDirectory, "bin"); // Path.GetTempPath();
             tempDirectory = Path.Combine(tempDirectory, Guid.NewGuid().ToString("N"));
 
@@ -55,23 +75,6 @@ namespace PowerShellToolsPro.Packager
             OnBuildOutput("Packaging modules...");
 
             var modules = ZipModules(moduleDirectory, previousStage, config);
-
-            var fileInfo = new FileInfo(script);
-
-            var projectName = fileInfo.Name.Replace("ps1", "csproj");
-            var assemblyName = fileInfo.Name.Replace(".ps1", string.Empty);
-
-            if (!string.IsNullOrEmpty(config.OutputName))
-            {
-                var outputName = config.OutputName;
-                if (outputName.EndsWith(".exe"))
-                {
-                    outputName = outputName.Replace(".exe", string.Empty);
-                }
-
-                projectName = $"{outputName}.csproj";
-                assemblyName = outputName;
-            }
 
             if (!Directory.Exists(outputDirectory))
             {
@@ -144,37 +147,30 @@ namespace PowerShellToolsPro.Packager
 
             OnBuildOutput($"Packaging {script} -> {resultingAssembly}");
 
+            // A previous destination or an input already staged by a resource
+            // or restore step must never count as a successful compilation.
+            var buildOutput = Path.Combine(tempDirectory, "out");
+            var tempAssembly = Path.Combine(buildOutput, assemblyName);
+            if (File.Exists(tempAssembly))
+            {
+                throw new IOException($"The staged executable already exists before the build: {tempAssembly}");
+            }
+
             if (config.PowerShellCore)
             {
-                result = StartDotNet($"publish -c Release --self-contained -r {config.RuntimeIdentifier} -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -o \"{Path.Combine(tempDirectory, "out")}\"", tempDirectory);
-
-                var tempAssembly = Path.Combine(tempDirectory, "out", assemblyName);
-                if (File.Exists(tempAssembly))
-                {
-                    if (!Directory.Exists(outputDirectory))
-                    {
-                        Directory.CreateDirectory(outputDirectory);
-                    }
-
-                    File.Copy(tempAssembly, resultingAssembly, true);
-                }
+                result = StartDotNet($"publish -c Release --self-contained -r {config.RuntimeIdentifier} -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -o \"{buildOutput}\"", tempDirectory);
             }
             else
             {
-                result = StartDotNet($"build -o \"{EscapeMsBuildChar(Path.Combine(tempDirectory, "out"))}\"", tempDirectory);
-
-                var tempAssembly = Path.Combine(tempDirectory, "out", assemblyName);
-                if (File.Exists(tempAssembly))
-                {
-                    if (!Directory.Exists(outputDirectory))
-                    {
-                        Directory.CreateDirectory(outputDirectory);
-                    }
-
-                    File.Copy(tempAssembly, resultingAssembly, true);
-                }
+                result = StartDotNet($"build -o \"{EscapeMsBuildChar(buildOutput)}\"", tempDirectory);
             }
 
+            if (!File.Exists(tempAssembly) || new FileInfo(tempAssembly).Length == 0)
+            {
+                throw new IOException($"The build did not produce the expected non-empty executable: {tempAssembly}");
+            }
+
+            File.Copy(tempAssembly, resultingAssembly, true);
             Directory.Delete(tempDirectory, true);
 
             OnBuildOutput(result);

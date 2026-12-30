@@ -1,0 +1,61 @@
+name: Test console continuity on current and minimum editors
+on:
+  push:
+    branches: [test/tools08-p2-console-confirm]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  probe:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools' && github.ref == 'refs/heads/test/tools08-p2-console-confirm'
+    runs-on: windows-latest
+    name: ${{ matrix.target.editor }} / ${{ matrix.target.extension }} / ${{ matrix.target.engine }} / keep ${{ matrix.keep }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - {editor: '1.151.1', extension: '2025.4.0', engine: '7.6.11'}
+          - {editor: '1.151.1', extension: '2026.1.2', engine: '7.6.11'}
+          - {editor: '1.151.1', extension: '2025.4.0', engine: '7.7.1'}
+          - {editor: '1.151.1', extension: '2026.1.2', engine: '7.7.1'}
+          - {editor: '1.101.0', extension: '2025.4.0', engine: '7.6.11'}
+          - {editor: '1.101.0', extension: '2025.4.0', engine: '7.7.1'}
+          - {editor: '1.114.0', extension: '2026.1.2', engine: '7.6.11'}
+          - {editor: '1.114.0', extension: '2026.1.2', engine: '7.7.1'}
+        keep: ['true','false']
+    env:
+      PRODUCT: c03ac9aa085ebb0300c215bcf29d00452d12f8f5
+      ENGINE: ${{ matrix.target.engine }}
+      KEEP: ${{ matrix.keep }}
+      CONTROL: c03ac9aa085ebb0300c215bcf29d00452d12f8f5
+      PSEXT: ${{ matrix.target.extension }}
+      EDITOR: ${{ matrix.target.editor }}
+      SIGNING_CODE: 'false'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 18221956381
+          merge-multiple: true
+          path: ${{ runner.temp }}/shipped-input
+          run-id: 52704135400
+          github-token: ${{ github.token }}
+      - name: Verify sources and prepare disposable VS Code
+        run: ./.github/tests/terminal/Prepare.ps1
+      - name: Compare Microsoft-only and packaged consoles before and after reload
+        run: ./.github/tests/terminal/Run.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: engines-${{ matrix.target.editor }}-${{ matrix.target.engine }}-${{ matrix.target.extension }}-${{ matrix.keep }}
+          path: ${{ runner.temp }}/reports/*.json*
+          if-no-files-found: error
+          retention-days: 14

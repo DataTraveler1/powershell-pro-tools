@@ -1,0 +1,73 @@
+name: Measure companion file recovery and packager output ownership
+on:
+  push:
+    branches: [test/tools08-files, 'test/tools08-files-*']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+env:
+  PRODUCT: 1bcf50c1c3dc4fc63b604495dc0d895e76dfb09c
+  SIGNING_CODE: 'false'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+jobs:
+  files:
+    if: github.repository == 'DataTraveler1/powershell-pro-tools'
+    name: Observe ${{ matrix.area }} on isolated Windows storage
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [editor, compiler, service, transaction]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check exact product and reserve empty fixture directory
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git diff --exit-code $env:PRODUCT HEAD -- . ':!.github/tests/files08/' ':!.github/workflows/test-tools08-files.yml'
+          $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'files08')).FullName
+          "FIXTURE=$root" >> $env:GITHUB_ENV
+          "REPORT=$env:RUNNER_TEMP/results.json" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: matrix.area == 'editor'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Stop individual generation processes at known filesystem boundaries
+        if: matrix.area == 'editor'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location ./vscode/powershellprotools
+          npm ci --no-audit --no-fund
+          npm run compile
+          node "$env:GITHUB_WORKSPACE/.github/tests/files08/editor.cjs" "$pwd/out/extension.js"
+      - name: Build packager against its locked dependencies
+        if: matrix.area == 'compiler' || matrix.area == 'service'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location ./PowerShellToolsPro.Packager
+          dotnet --version
+          dotnet restore --locked-mode
+          git diff --exit-code -- packages.lock.json
+          dotnet build -c Release --no-restore -p:SignAssembly=false
+      - name: Compare pre-existing destinations, build outputs and retained intermediates
+        if: matrix.area == 'compiler'
+        run: ./.github/tests/files08/compiler.ps1
+      - name: Inspect generated service module lifecycle without installing or running a service
+        if: matrix.area == 'service'
+        run: ./.github/tests/files08/service.ps1
+      - name: Exercise the standalone transaction with interruptions and controlled edits
+        if: matrix.area == 'transaction'
+        run: ./.github/tests/files08/transaction.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: files08-${{ matrix.area }}
+          path: ${{ runner.temp }}/results.json
+          retention-days: 14
+          if-no-files-found: error

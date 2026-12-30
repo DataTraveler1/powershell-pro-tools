@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="RecordTestInputs" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'PowerShellTools.Test'">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)\compiler-refs.txt" Lines="@(ReferencePath)" Overwrite="true" />
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)\output-path.txt" Lines="$(TargetPath)" Overwrite="true" />
+  </Target>
+</Project>

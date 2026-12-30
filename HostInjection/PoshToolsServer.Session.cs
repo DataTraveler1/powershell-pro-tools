@@ -242,7 +242,18 @@ if ($selected.Count -ne 1 -or $selected[0].InstanceId -ne $instanceId) {
 $job = $selected[0]
 switch -Exact -CaseSensitive ($operation) {
     'ReceiveJob' { Microsoft.PowerShell.Core\Receive-Job -Job $job | Out-Default }
-    'DebugJob' { Microsoft.PowerShell.Core\Debug-Job -Job $job -ErrorAction Stop | Out-Default }
+    'DebugJob' {
+        # A statement-terminating error must not fall through to the job acknowledgement.
+        try {
+            Microsoft.PowerShell.Core\Debug-Job -Job $job -ErrorAction Stop | Out-Default
+            if (-not $?) { throw 'PowerShell could not debug the selected job.' }
+        } catch {
+            if (($_.FullyQualifiedErrorId -split ',', 2)[0] -ceq 'DebugJobWrongDebugMode') {
+                return 'DebugJobWrongDebugMode'
+            }
+            throw
+        }
+    }
     'StopJob' {
         Microsoft.PowerShell.Core\Stop-Job -Job $job -ErrorAction Stop
         if ($job.JobStateInfo.State -ne 'Stopped') { throw 'The selected PowerShell job did not stop.' }
@@ -311,6 +322,8 @@ switch -Exact -CaseSensitive ($operation) {
 }
 ", true).AddArgument(operation).AddArgument(value).AddArgument(version);
                 var result = _sessionScheduler.Invoke(command, pending.Token, operation, pending, now + remaining, expectedSession);
+                if (operation == "DebugJob" && result?.Count == 1 && result[0]?.ToString() == "DebugJobWrongDebugMode")
+                    throw new InvalidOperationException("The current PowerShell debugger mode does not support Debug-Job (DebugJobWrongDebugMode).");
                 if (jobCommand && (result?.Count != 1 || !string.Equals(result[0]?.ToString(), version, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("PowerShell did not confirm the selected job operation.");
                 if (operation == "RemoveSession" && (result?.Count != 1 || result[0]?.ToString() != "Removed"))
